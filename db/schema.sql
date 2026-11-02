@@ -1,0 +1,53 @@
+-- Personal Expense Intelligence Agent — PostgreSQL schema
+--
+-- Mirrors the structure of data/expenses.json (the project's synthetic
+-- dataset) as a real table: same six fields, same seven categories,
+-- plus proper types (DATE, NUMERIC for money) and indexes matching how
+-- agent.py's query_expenses actually filters (by date range, category,
+-- merchant).
+--
+-- Usage:
+--   createdb expense_agent
+--   psql -d expense_agent -f db/schema.sql
+
+CREATE TABLE IF NOT EXISTS expenses (
+    id           TEXT PRIMARY KEY,
+    date         DATE NOT NULL,
+    merchant     VARCHAR(100) NOT NULL,
+    category     VARCHAR(20) NOT NULL CHECK (category IN (
+                     'dining', 'groceries', 'health', 'household',
+                     'subscriptions', 'transport', 'utilities'
+                 )),
+    description  TEXT NOT NULL,
+    total        NUMERIC(10, 2) NOT NULL CHECK (total >= 0),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_expenses_date     ON expenses (date);
+CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category);
+CREATE INDEX IF NOT EXISTS idx_expenses_merchant ON expenses (merchant);
+
+-- ---------------------------------------------------------------------
+-- source_type: what evidence backs this expense record.
+--
+-- A receipt gives itemized detail; a bank/card statement line (used when
+-- the receipt is lost) gives only merchant + amount + date, so category
+-- has to be inferred from the merchant name alone - lower confidence,
+-- and a likely candidate for staged_files.result = 'needs_human_review'.
+-- ---------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS source_type_dictionary (
+    code        TEXT PRIMARY KEY,
+    label       TEXT NOT NULL,
+    description TEXT NOT NULL,
+    sort_order  SMALLINT NOT NULL
+);
+
+INSERT INTO source_type_dictionary (code, label, description, sort_order) VALUES
+    ('receipt',        'Receipt',        'Backed by an itemized receipt/bill/invoice document.', 1),
+    ('bank_statement', 'Bank Statement', 'No receipt available - derived only from a bank/card statement line (merchant, amount, date); category inferred from merchant name alone, lower confidence.', 2)
+ON CONFLICT (code) DO NOTHING;
+
+ALTER TABLE expenses
+    ADD COLUMN IF NOT EXISTS source_type TEXT NOT NULL DEFAULT 'receipt'
+    REFERENCES source_type_dictionary(code);

@@ -1,0 +1,34 @@
+from bank_statement import parse_bank_statement_csv
+
+# Fabricated rows written at test time, not a committed data file.
+SAMPLE_CSV_CONTENT = """\
+Date,Description,Amount
+03/08/2026,EFTPOS WOOLWORTHS 2103 SYDNEY AU,-45.20
+10/08/2026,UBER *TRIP HELP.UBER.COM,-18.50
+15/08/2026,SALARY PAYMENT ACME CORP,2500.00
+20/08/2026,BUNNINGS WAREHOUSE ALEXANDRIA,-120.00
+"""
+
+
+def _write_sample_csv(tmp_path):
+    path = tmp_path / "sample_bank_statement.csv"
+    path.write_text(SAMPLE_CSV_CONTENT)
+    return path
+
+
+def test_parses_spending_rows_only(tmp_path):
+    transactions = parse_bank_statement_csv(_write_sample_csv(tmp_path))
+
+    # the salary deposit (positive amount) must be excluded - only spending
+    assert len(transactions) == 3
+    assert all(t["amount"] > 0 for t in transactions)
+    assert not any("SALARY" in t["description"] for t in transactions)
+
+
+def test_preserves_raw_description_and_date(tmp_path):
+    transactions = parse_bank_statement_csv(_write_sample_csv(tmp_path))
+    woolworths = next(t for t in transactions if "WOOLWORTHS" in t["description"])
+
+    assert woolworths["date"] == "03/08/2026"
+    assert woolworths["description"] == "EFTPOS WOOLWORTHS 2103 SYDNEY AU"
+    assert woolworths["amount"] == 45.20

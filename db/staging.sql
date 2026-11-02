@@ -1,0 +1,75 @@
+-- Staging/ingestion tracking for the document-collection flow.
+--
+-- Every file that lands in the stage folder (data/stage/) gets one row in
+-- staged_files, regardless of what eventually happens to it - this is the
+-- audit trail for the Collection direction (see ARCHITECTURE.md), separate
+-- from the `expenses` table, which only holds successfully extracted
+-- records.
+--
+-- Valid status/result values live in their own dictionary tables rather
+-- than inline CHECK lists, so a new status can be added later with one
+-- INSERT instead of an ALTER TABLE migration, and each value carries a
+-- human-readable description alongside its code.
+--
+-- Usage:
+--   psql -d expense_agent -f db/staging.sql
+
+DROP TABLE IF EXISTS staged_files;
+DROP TABLE IF EXISTS status_dictionary;
+DROP TABLE IF EXISTS result_dictionary;
+
+-- ---------------------------------------------------------------------
+-- Dictionaries
+-- ---------------------------------------------------------------------
+
+CREATE TABLE status_dictionary (
+    code        TEXT PRIMARY KEY,
+    label       TEXT NOT NULL,
+    description TEXT NOT NULL,
+    sort_order  SMALLINT NOT NULL
+);
+
+INSERT INTO status_dictionary (code, label, description, sort_order) VALUES
+    ('pending',     'Pending',     'File has arrived but processing has not started yet.',          1),
+    ('in_progress', 'In Progress', 'Processing has started (processing_started_at is set).',         2),
+    ('processed',   'Processed',   'Processing has finished (processing_ended_at is set); see result.', 3);
+
+CREATE TABLE result_dictionary (
+    code        TEXT PRIMARY KEY,
+    label       TEXT NOT NULL,
+    description TEXT NOT NULL,
+    sort_order  SMALLINT NOT NULL
+);
+
+INSERT INTO result_dictionary (code, label, description, sort_order) VALUES
+    ('success',             'Success',             'Extracted cleanly and stored in expenses.',                     1),
+    ('duplicate',           'Duplicate',            'Matched an existing expense record; not stored again.',         2),
+    ('needs_human_review',  'Needs Human Review',   'Extraction was ambiguous or low-confidence; a person must check it.', 3),
+    ('failed',              'Failed',               'Could not be read or extracted (corrupt file, unsupported format, etc.).', 4);
+
+-- ---------------------------------------------------------------------
+-- staged_files
+-- ---------------------------------------------------------------------
+
+CREATE TABLE staged_files (
+    id                     BIGSERIAL PRIMARY KEY,
+    file_name              TEXT NOT NULL,
+    arrival_source         VARCHAR(20) NOT NULL DEFAULT 'unknown' CHECK (arrival_source IN (
+                               'manual_copy', 'network_share', 'unknown'
+                           )),
+    arrived_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    status                 TEXT NOT NULL DEFAULT 'pending' REFERENCES status_dictionary(code),
+    processing_started_at  TIMESTAMPTZ,
+    processing_ended_at    TIMESTAMPTZ,
+
+    result                 TEXT REFERENCES result_dictionary(code),
+    expense_id             TEXT REFERENCES expenses(id),
+    notes                  TEXT,
+
+    CHECK (processing_ended_at IS NULL OR processing_started_at IS NOT NULL),
+    CHECK (processing_ended_at IS NULL OR processing_ended_at >= processing_started_at)
+);
+
+CREATE INDEX idx_staged_files_status      ON staged_files (status);
+CREATE INDEX idx_staged_files_arrived_at  ON staged_files (arrived_at);

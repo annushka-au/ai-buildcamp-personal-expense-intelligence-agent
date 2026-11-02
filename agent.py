@@ -14,6 +14,7 @@ testability:
    returned - `run_agent` itself is unchanged for anyone calling it directly.
 """
 
+import os
 import json
 from datetime import datetime
 from pathlib import Path
@@ -32,10 +33,24 @@ UPLOADS_DIR = BASE_DIR / "data" / "uploads"
 
 logfire.configure()
 
-openai_client = OpenAI()
+# LLM_PROVIDER=ollama switches to a local model (e.g. for free/offline
+# testing) without changing any call sites - Ollama serves the same
+# /v1/responses API shape (including tool calls) that OpenAI does, so the
+# rest of agent.py is identical either way.
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "openai")
+
+if LLM_PROVIDER == "ollama":
+    openai_client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+    DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b")
+else:
+    openai_client = OpenAI()
+    DEFAULT_MODEL = "gpt-4o-mini"
+
 logfire.instrument_openai(openai_client)
 
 # Pricing in USD per 1 million tokens, for per-session cost tracking.
+# Local models aren't in this table, so cost_usd() correctly reports $0
+# for them (no API cost) without any special-casing here.
 MODEL_PRICES = {
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},
 }
@@ -403,7 +418,7 @@ General rules:
 # The agent loop
 # ---------------------------------------------------------------------
 
-def run_agent_traced(question, max_iterations=8, model="gpt-4o-mini"):
+def run_agent_traced(question, max_iterations=8, model=DEFAULT_MODEL):
     """Same loop as run_agent, but also returns the list of tool calls made
     (name, args, result) so tests can assert on tool usage, not just the
     final text.
@@ -472,6 +487,6 @@ def run_agent_traced(question, max_iterations=8, model="gpt-4o-mini"):
         return "Reached the maximum number of tool calls without a final answer.", tool_calls_trace
 
 
-def run_agent(question, max_iterations=8, model="gpt-4o-mini"):
+def run_agent(question, max_iterations=8, model=DEFAULT_MODEL):
     answer, _ = run_agent_traced(question, max_iterations=max_iterations, model=model)
     return answer
