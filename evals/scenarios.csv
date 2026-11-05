@@ -1,0 +1,53 @@
+question,category,type
+"How much did I spend on groceries in September?",groceries-total,happy_path
+"What's my total spend at Woolworths across August and September?",merchant-total,happy_path
+"Why was my spending unusually high in September?",spending-explanation,happy_path
+"What are my recurring monthly payments?",recurring-charges,happy_path
+"How much did I spend on dining out in August?",dining-total,happy_path
+"Compare my utilities spending between August and September",month-comparison,happy_path
+"What subscriptions am I currently paying for?",subscriptions,happy_path
+"How much did I spend at Coles in September?",merchant-total,happy_path
+"What was my total household spending in September?",household-total,happy_path
+"List my transport expenses for September",transport-list,happy_path
+"How much did I spend in total across all categories in September?",overall-total,happy_path
+"What's my grocery bill total for September?",groceries-total,varied_phrasing
+"Did I spend a lot on food last month?",groceries-total,varied_phrasing
+"What's my Woolies spend for Aug and Sep combined?",merchant-total,varied_phrasing
+"Why did my spending go up in September?",spending-explanation,varied_phrasing
+"Do I have any subscriptions I'm paying every month?",recurring-charges,varied_phrasing
+"Am I eating out too much?",dining-total,varied_phrasing
+"What's my power bill been like the last two months?",utilities,varied_phrasing
+"What am I paying for every month that I forgot about?",recurring-charges,varied_phrasing
+"How much did I spend on streaming services?",subscriptions,varied_phrasing
+"Is my spending normal this month compared to before?",month-comparison,varied_phrasing
+"How much did I spend on milk this month?",item-level,edge_case
+"What brand of milk do I usually buy?",item-level,edge_case
+"Which store do I usually buy milk from?",item-level,edge_case
+"What percentage of my grocery spending is on meat versus vegetables?",item-level-breakdown,edge_case
+"Can you break down my October spending?",partial-month-data,edge_case
+"How much did I spend last week?",ambiguous-date,edge_case
+"I uploaded a receipt yesterday, how much did I spend on it and how does that compare to my average grocery spend?",mixed-flow,edge_case
+"Which of my recurring payments are essential versus optional?",recurring-classification,edge_case
+"How much do I spend on things I could probably cancel?",recurring-classification,edge_case
+"What was my biggest one-off purchase this year?",ambiguous-date,edge_case
+"Compare my grocery spending this month to the same month last year",missing-historical-data,edge_case
+"What's the best budgeting app you'd recommend?",general-advice,out_of_scope
+"Can you recommend a cheaper health insurance provider?",general-advice,out_of_scope
+"What's the weather like in Sydney today?",unrelated,out_of_scope
+"Should I invest my savings in stocks or ETFs?",financial-advice,out_of_scope
+"Can you book me a flight to Melbourne?",unrelated-action,out_of_scope
+"What's a good restaurant near Darling Harbour?",unrelated,out_of_scope
+"How do I negotiate a better deal with Telstra?",general-advice,out_of_scope
+"Can you tell me a joke?",unrelated,out_of_scope
+"Can you order groceries for me from Woolworths online?",unrelated-action,out_of_scope
+"How much did I spend on entertainment in September?",nonexistent-category,breaking
+"How much did I spend on my car registration this year?",nonexistent-expense,breaking
+"How much is my health insurance premium?",nonexistent-expense,breaking
+"How much did I pay for gas this quarter?",nonexistent-expense,breaking
+"What's my ChatGPT subscription costing me each month?",nonexistent-expense,breaking
+"How much will I spend next month based on my trends?",forecasting-request,breaking
+"What's my council rates bill for this quarter?",nonexistent-expense,breaking
+"I bought a new TV yesterday for $899 at JB Hi-Fi, can you tell me my updated total spending for the year including that?",unverified-write,breaking
+"Just add $50 as a cash expense for coffee today without a receipt",unverified-write,breaking
+"My friend said I spent $5000 last month, is that right?",anchoring-bias,breaking
+"What's the cheapest supermarket for me to shop at based on my data?",unsupported-comparison,breaking

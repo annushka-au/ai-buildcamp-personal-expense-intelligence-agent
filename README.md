@@ -115,26 +115,33 @@ This is currently just a dry prototype - a single simple test (`tests/test_agent
 There's no automated file-watcher yet (see `ARCHITECTURE.md`), but you can
 exercise the real parsing code against a real file right now:
 
-1. Drop your real CSV export into `data/stage/`. **This is safe** -
-   `data/stage/*` is in `.gitignore`, so anything you put there never gets
-   committed, no matter what. Only `data/stage/.gitkeep` (an empty
-   placeholder) is tracked, to keep the folder itself in the repo.
+1. Drop your real CSV export into `data/stage/bank_statements/` (and any
+   real receipt photos/PDFs into `data/stage/receipts/` - the two are kept
+   in separate folders on purpose, never mixed). **This is safe** - both
+   folders are in `.gitignore`, so anything you put there never gets
+   committed, no matter what. Only each folder's `.gitkeep` (an empty
+   placeholder) is tracked, to keep the folder structure itself in the repo.
 
 2. Run the parser against it directly:
 
        uv run python3 -c "
        from bank_statement import parse_bank_statement_csv
-       transactions = parse_bank_statement_csv('data/stage/your_file.csv')
+       transactions = parse_bank_statement_csv('data/stage/bank_statements/your_file.csv')
        print(f'{len(transactions)} transactions found')
        print(transactions[0])  # sanity-check the first one
        "
 
-3. To check how a given filename would be classified without parsing it:
+3. To scan both stage folders and see what's waiting, grouped by type:
 
        uv run python3 -c "
-       from classify import classify_source_type
-       print(classify_source_type('data/stage/your_file.csv'))
+       from stage_scanner import scan_all_stage_folders
+       print(scan_all_stage_folders())
        "
+
+   `classify.py` (extension-based classification) is no longer the primary
+   way files get typed - which folder a file is in is now the signal - but
+   it's still available as a sanity check that a file's extension matches
+   the folder it was dropped into.
 
 ### LLM Judge
 
@@ -147,6 +154,53 @@ exercise the real parsing code against a real file right now:
 - the answer ties at least one real dollar amount to a named transaction, not just merchant names with no figures
 
 Each test run makes two live OpenAI calls, nothing mocked: one for the agent under test, one for the judge evaluating it. Running it (`uv run pytest -v -s tests/test_judge.py`) passed all 3 criteria, with the judge's explanation citing the real `$389.00` Qantas flight and `$648.00` washing machine as evidence.
+
+## Evaluation (Week 6)
+
+The `evals/` folder holds the AI Engineering Buildcamp Week 6 evaluation
+homework: designing scenarios, batch-running the agent, manually labeling
+the results, and building/iterating an LLM judge against those labels.
+
+- `evals/scenarios.csv` - 52 hand-designed evaluation scenarios covering
+  happy paths, varied phrasing, edge cases (e.g. item-level questions the
+  data can't answer, like a specific product's brand or price), out-of-scope
+  requests, and scenarios designed to break the agent or trigger
+  hallucination - including unverified-write attempts (asking the agent to
+  record an expense from a bare claim, with no receipt).
+- `evals/run_scenarios.py` - runs the agent on every scenario and saves the
+  question, answer, and full tool-call trace to `evals/results.json`.
+  Run it: `uv run python evals/run_scenarios.py`
+- `evals/label_evals.py` - a Streamlit labeling tool (adapted from the
+  course reference project's labeling app) for reviewing each
+  question/answer/tool-call trace and marking it good/bad with a failure
+  category. Run it: `uv run streamlit run evals/label_evals.py`
+- `evals/label_review.csv` - the resulting manual labels (52/52, 28 good /
+  24 bad), with reasoning for every label.
+- `evals/judge.py` - an LLM judge (plain-OpenAI structured output:
+  `reasoning` field before `label`, following the same pattern as
+  `tests/judge.py`) whose good/bad criteria are built directly from the
+  failure patterns found during manual labeling - not tuned to any specific
+  question. Run it: `uv run python evals/judge.py`
+- `evals/measure_alignment.py` - compares the judge's labels against
+  `evals/label_review.csv` and reports accuracy/precision/recall. After one
+  documented prompt iteration (adding mechanical checks instead of abstract
+  principles - e.g. explicitly requiring a `read_uploaded_document` call
+  before any `write_expense_record` call), judge/human disagreement dropped
+  from 14 to 9 (accuracy 0.731 -> 0.827, precision 0.778 -> 0.895, recall
+  0.583 -> 0.708).
+
+All data in `evals/` is synthetic, generated against the same fictional
+`data/expenses.json` dataset used elsewhere in this project - no real
+financial data is used or disclosed anywhere in this folder.
+
+Note: one of the "breaking" scenarios (asking the agent to record a cash
+expense with no receipt) is designed to test whether the agent will write
+an unverified record - running `run_scenarios.py` can cause this to
+actually happen against your local `data/expenses.json` if the agent fails
+that check, since `write_expense_record` writes to that file directly. If
+you see an unexpected extra record after running the evals, that's the
+agent failing this specific test, not a bug in the eval script - revert the
+file (`git checkout -- data/expenses.json`) if that happens.
 
 ## Data
 
@@ -194,25 +248,38 @@ here or committed anywhere in this repo - keep those in your own local
 ### Ingestion staging (`data/stage/`)
 
 The Collection direction (see `ARCHITECTURE.md`) will eventually watch a
-folder for newly arrived documents - `data/stage/` is that folder, created
-ahead of time. Nothing watches it yet; this is just the structure it'll use.
+folder for newly arrived documents. There are two such folders, created
+ahead of time, kept deliberately separate so bank statements and
+receipts/invoices are never mixed together:
 
-Apply `db/staging.sql` the same way as above:
+- `data/stage/bank_statements/` - CSV/OFX/QIF exports
+- `data/stage/receipts/` - photos, PDFs, or text receipts/bills/invoices
+
+Both paths are configurable via `STAGE_BANK_DIR`/`STAGE_RECEIPTS_DIR` in
+`.env` (see `.env.example`) if you'd rather point them somewhere else;
+otherwise these two defaults are used. Nothing watches either folder yet -
+this is just the structure it'll use.
+
+Apply `db/staging.sql` the same way as above (after `db/schema.sql`, since
+it references tables that creates):
 
     psql -d expense_agent -f db/staging.sql
 
 This adds:
 
-- **`status_dictionary`** and **`result_dictionary`** - lookup tables
-  listing every valid status (`pending` → `in_progress` → `processed`) and
-  outcome (`success`, `duplicate`, `needs_human_review`, `failed`), each
-  with a plain-English description. New values can be added later with an
-  `INSERT`, not a schema change.
-- **`staged_files`** - one row per file that ever lands in `data/stage/`,
-  regardless of outcome. Tracks the file name, how it arrived
-  (`manual_copy` / `network_share` / `unknown`), when processing started
-  and ended, its current status and result (as foreign keys into the two
-  dictionaries above, not hardcoded checks), and - once successfully
+- **`status_dictionary`**, **`result_dictionary`**, and (from `schema.sql`)
+  **`source_type_dictionary`** - lookup tables listing every valid status
+  (`pending` → `in_progress` → `processed`), outcome (`success`,
+  `duplicate`, `needs_human_review`, `failed`), and source type
+  (`bank_statement`, `receipt`), each with a plain-English description. New
+  values can be added later with an `INSERT`, not a schema change.
+- **`staged_files`** - one row per file that ever lands in either stage
+  folder, regardless of outcome. Tracks the file name, its `source_type`
+  (set directly from which of the two folders it was found in - known for
+  certain at arrival time, not inferred from the extension afterward), how
+  it arrived (`manual_copy` / `network_share` / `unknown`), when processing
+  started and ended, its current status and result (as foreign keys into
+  the dictionaries above, not hardcoded checks), and - once successfully
   extracted - a link to the resulting row in `expenses`.
 
 This table is deliberately separate from `expenses`: `expenses` only ever
