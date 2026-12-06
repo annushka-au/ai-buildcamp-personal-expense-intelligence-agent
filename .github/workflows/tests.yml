@@ -1,0 +1,56 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      db:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: expense_agent
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/expense_agent
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      # Most tests make real OpenAI calls (agent behavior, LLM judge, live
+      # vision extraction) - nothing is mocked, matching this project's own
+      # testing philosophy (see README's "Testing" section). CI monitoring
+      # is turned off rather than requiring a LOGFIRE_TOKEN secret just to
+      # let logfire.configure() succeed.
+      LOGFIRE_SEND_TO_LOGFIRE: "false"
+      PYTHONPATH: .
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - run: uv sync
+
+      - name: Apply database schema
+        run: |
+          psql "$DATABASE_URL" -f db/schema.sql
+          psql "$DATABASE_URL" -f db/staging.sql
+
+      - name: Seed expense data (real embeddings)
+        run: uv run python db/seed_expenses.py
+
+      - name: Run tests
+        run: uv run python -m pytest -v

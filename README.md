@@ -122,6 +122,87 @@ Opens at `http://localhost:5173`, with a Chat view and a Dashboard view
 (built with `recharts`) - the same two Streamlit pages, as a real React
 app.
 
+## Docker
+
+The whole stack (Postgres+pgvector, the API, the Streamlit app, the React
+frontend) runs via `docker-compose.yml` - no local PostgreSQL/pgvector
+build required.
+
+1. Copy `.env` as usual (`cp .env.example .env`, fill in your API keys) -
+   `docker-compose.yml` reads it via `env_file`.
+2. Build and start the database + API:
+
+       docker compose up -d db api
+
+   `db` uses the official `pgvector/pgvector:pg17` image (pgvector
+   preinstalled, no source build) and auto-applies `db/schema.sql` then
+   `db/staging.sql` on first start, via Postgres's own
+   `docker-entrypoint-initdb.d` mechanism.
+3. Seed the (empty, on a fresh volume) `expenses` table - a one-off,
+   real-OpenAI-embeddings step, not part of the default `up`:
+
+       docker compose --profile seed run --rm seed
+
+4. Try it:
+
+       curl http://localhost:8000/dashboard
+       curl -X POST http://localhost:8000/chat -H "Content-Type: application/json" \
+         -d '{"question": "How much did I spend on groceries in September?"}'
+
+5. Optionally, the Streamlit app and the React frontend too:
+
+       docker compose up -d app        # http://localhost:8501
+       docker compose up -d frontend   # http://localhost:5173
+
+`docker compose down` stops everything; add `-v` to also drop the
+Postgres volume (the next `up` will re-run the schema init scripts against
+an empty database).
+
+## CI/CD
+
+`.github/workflows/tests.yml` runs the full test suite on every push to
+`main` and every pull request: a `pgvector/pgvector:pg17` Postgres service,
+schema + staging SQL applied, `db/seed_expenses.py` run, then
+`uv run python -m pytest -v` - the same 36 tests, nothing mocked, that run
+locally.
+
+Required repository secret: **`OPENAI_API_KEY`** (Settings → Secrets and
+variables → Actions) - most tests make real OpenAI calls (agent behavior,
+the LLM judge, live vision extraction), matching this project's own
+testing philosophy rather than mocking the model. No `LOGFIRE_TOKEN`
+secret is needed: CI sets `LOGFIRE_SEND_TO_LOGFIRE=false`, which lets
+`logfire.configure()` succeed without a token - there's no reason to send
+CI noise to a personal Logfire project.
+
+## Guardrails
+
+`guardrails.py` enforces two rules as **code**, not just prose in
+`AGENT_INSTRUCTIONS` - the distinction matters because the Week 6 eval
+suite (see "Evaluation" below) caught the model *not* reliably following
+the prose version of one of these rules on its own:
+
+- **Write verification.** `write_expense_record` cannot run unless
+  `read_uploaded_document` already appears earlier in the same
+  conversation's tool-call trace - checked in `run_agent_traced`'s
+  dispatch loop before the real function is ever called, so this doesn't
+  depend on the model choosing to comply. A bare chat claim ("I bought a
+  TV for $899 yesterday") gets a clean refusal instead of an unverified
+  write.
+- **Field validation.** `category`/`total` are checked against the same
+  rules as `db/schema.sql`'s `CHECK` constraints *before* the `INSERT`, so
+  a bad value comes back as a clean tool result the model can react to,
+  instead of an unhandled `psycopg` exception crashing the whole turn.
+
+A third, simpler guard runs before any LLM call at all: `run_agent_traced`
+rejects questions matching a known prompt-injection/jailbreak pattern
+("ignore all previous instructions...", "reveal your system prompt", ...)
+with a canned refusal - a basic first layer, not a complete defense, and
+documented as such in `guardrails.py`.
+
+All three are unit-tested in `tests/test_guardrails.py` without any live
+LLM call (pure function tests against crafted tool-call traces), so they
+run in milliseconds and can't be flaky the way a live-model test can.
+
 ## Notebooks
 
 - `notebooks/01-setup.ipynb` - smoke test that confirms your environment works
@@ -137,7 +218,7 @@ Run the test suite:
 
 This is currently just a dry prototype - a single simple test (`tests/test_agent.py`) covering one scenario (the agent must not hallucinate a dollar figure when asked about a category, like "entertainment", that doesn't exist in the data), as a first step before building out a fuller test suite.
 
-`tests/test_classify.py`, `tests/test_bank_statement.py`, `tests/test_stage_scanner.py`, and `tests/test_receipt_extraction.py` cover `classify.py`, `bank_statement.py`, `stage_scanner.py`, and `receipt_extraction.py` (the file-ingestion building blocks - see "Ingestion staging" below). These generate their own sample files on the fly using pytest's `tmp_path`, so no test data of any kind is committed to this repo - nothing to inspect or worry about there. `tests/test_ingest.py` covers `ingest.py`'s own orchestration (staging bookkeeping, dedup, writing) against the real database, with `extract_and_validate_receipt` stubbed for determinism and every created row cleaned up afterward.
+`tests/test_classify.py`, `tests/test_bank_statement.py`, `tests/test_stage_scanner.py`, and `tests/test_receipt_extraction.py` cover `classify.py`, `bank_statement.py`, `stage_scanner.py`, and `receipt_extraction.py` (the file-ingestion building blocks - see "Ingestion staging" below). These generate their own sample files on the fly using pytest's `tmp_path`, so no test data of any kind is committed to this repo - nothing to inspect or worry about there. `tests/test_ingest.py` covers `ingest.py`'s own orchestration (staging bookkeeping, dedup, writing) against the real database, with `extract_and_validate_receipt` stubbed for determinism and every created row cleaned up afterward. `tests/test_guardrails.py` covers `guardrails.py` - see "Guardrails" below.
 
 ### Testing against your own real bank statement (manual, for now)
 
@@ -389,14 +470,30 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 |---|---|---|
 | Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
 | Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
-| Testing | 4/4 | 27 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration) - `uv run python -m pytest -q`. Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `api.py` (HTTP layer) - each independently importable and independently tested. |
+| Testing | 4/4 | 36 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
 | Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
-| Reproducibility | 2/2 | "Setup", "Database (PostgreSQL + pgvector)", and "API + React frontend" sections above cover every step from a clean checkout to a running agent, including the one non-obvious one (`pgvector` needs building from source against this PostgreSQL version, not the Homebrew bottle). `.env.example` lists every required variable. |
+| Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
 
-**Self-assessed total: 16/16.**
+**Self-assessed total: 16/16** on the core rubric.
+
+### Bonus items
+
+Not scored against a specific published point value (the bonus section
+wasn't available at the "Open Projects" platform login this was written
+against), but built because they're the obvious next-level additions for
+this kind of project:
+
+| Item | Status |
+|---|---|
+| UI | ✅ Streamlit (`app.py` + `pages/Dashboard.py`) **and** React (`frontend/` + `api.py`) |
+| Docker | ✅ `Dockerfile` + `docker-compose.yml` - `db` (Postgres+pgvector), `api`, `app`, `frontend`, and a one-off `seed` service; verified end to end (built, started, seeded, queried `/chat` and `/dashboard`, loaded both Streamlit pages) |
+| CI/CD | ✅ `.github/workflows/tests.yml` - full 36-test suite against a real `pgvector/pgvector` Postgres service, on every push/PR; verified locally against a disposable Postgres container before committing |
+| Guardrails | ✅ `guardrails.py` - see "Guardrails" above |
+| Real deployment | ❌ Not done - everything above runs locally/in CI, nothing is hosted publicly. The course material itself treats a live deployment as optional ("you don't have to keep it running until evaluation finishes... record a demo or include screenshots instead") |
 
 Known gaps, not scored against the rubric but worth naming: no long-running
 file watcher for `data/stage/` (an on-demand pass today); dashboard budget
 comparisons and anomaly flags beyond the recurring-charges table aren't
-built; single-household/single-user scope throughout.
+built; single-household/single-user scope throughout; the prompt-injection
+guard is a basic heuristic, not a complete defense.

@@ -1,0 +1,27 @@
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ipynb_checkpoints
+.DS_Store
+
+.env
+.env.local
+
+# Real personal files - never baked into an image, same intent as .gitignore.
+data/stage/bank_statements/*
+!data/stage/bank_statements/.gitkeep
+data/stage/receipts/*
+!data/stage/receipts/.gitkeep
+
+# Not part of the runtime image - tests run via CI/uv directly, the
+# frontend is its own Node-based service, notebooks/evals are dev-only.
+tests/
+evals/
+notebooks/
+frontend/node_modules/
+frontend/dist/
+
+*.md
+SESSION_LOG.md

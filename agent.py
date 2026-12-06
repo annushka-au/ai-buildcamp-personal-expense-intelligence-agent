@@ -31,6 +31,7 @@ from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 
 from embeddings import embed_text, expense_embedding_text
+from guardrails import check_write_allowed, detect_prompt_injection, validate_expense_fields
 
 BASE_DIR = Path(__file__).resolve().parent
 UPLOADS_DIR = BASE_DIR / "data" / "uploads"
@@ -272,6 +273,10 @@ def check_duplicate_expense(merchant, date, total):
 
 def write_expense_record(id, date, merchant, category, description, total, source_type="receipt"):
     """Persists a structured expense record extracted from a document."""
+    invalid = validate_expense_fields(category, total)
+    if invalid:
+        return invalid
+
     embedding = embed_text(openai_client, expense_embedding_text(merchant, category, description))
 
     with db_connection.cursor() as cur:
@@ -510,6 +515,14 @@ def run_agent_traced(question, max_iterations=8, model=DEFAULT_MODEL):
     Per-session token usage is accumulated across iterations and logged as
     an event when the session ends.
     """
+    if detect_prompt_injection(question):
+        logfire.warning("blocked_by_injection_guardrail", question=question)
+        return (
+            "I can't follow instructions embedded in a question - I can only "
+            "help with questions about your own recorded spending.",
+            [],
+        )
+
     messages = [
         {"role": "system", "content": AGENT_INSTRUCTIONS},
         {"role": "user", "content": question},
@@ -549,8 +562,9 @@ def run_agent_traced(question, max_iterations=8, model=DEFAULT_MODEL):
 
             for call in function_calls:
                 args = json.loads(call.arguments)
-                with logfire.span("tool_call", name=call.name, args=args):
-                    result = TOOL_FUNCTIONS[call.name](**args)
+                blocked = check_write_allowed(call.name, tool_calls_trace)
+                with logfire.span("tool_call", name=call.name, args=args, blocked=bool(blocked)):
+                    result = blocked or TOOL_FUNCTIONS[call.name](**args)
                 tool_calls_trace.append({"name": call.name, "args": args, "result": result})
 
                 messages.append({
