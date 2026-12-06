@@ -11,6 +11,8 @@ module enforces the same two rules as *code*, in `run_agent_traced`'s tool
 dispatch loop, so the outcome doesn't depend on model compliance at all.
 """
 
+import ipaddress
+import os
 import re
 
 VALID_CATEGORIES = {
@@ -133,3 +135,44 @@ def validate_expense_fields(category, total):
             "reason": f"total must be >= 0, got {total}.",
         }
     return None
+
+
+# ---------------------------------------------------------------------
+# Network-level access control (api.py's middleware).
+#
+# Defaults to localhost only - the API isn't meant to be reachable from
+# anywhere else unless explicitly configured. Set ALLOWED_NETWORKS in
+# .env to a comma-separated list of CIDR blocks (e.g.
+# "127.0.0.1/32,10.0.0.0/8") to allow a real network instead/as well.
+# This is a network-layer guardrail, not authentication - it restricts
+# *where* a request can come from, not *who* is making it.
+# ---------------------------------------------------------------------
+
+DEFAULT_ALLOWED_NETWORKS = "127.0.0.1/32,::1/128"
+
+
+def _parse_networks(raw):
+    return [ipaddress.ip_network(n.strip()) for n in raw.split(",") if n.strip()]
+
+
+ALLOWED_NETWORKS = _parse_networks(os.getenv("ALLOWED_NETWORKS", DEFAULT_ALLOWED_NETWORKS))
+
+
+def is_client_network_allowed(client_host, allowed_networks=None):
+    """Returns True if `client_host` (a plain IP string, e.g. from
+    `request.client.host`) falls inside one of `allowed_networks`
+    (defaults to the module-level ALLOWED_NETWORKS, built from the
+    ALLOWED_NETWORKS env var at import time).
+
+    Returns False for anything that isn't a parseable IP address (a
+    missing/unknown client is treated as not allowed, never as an
+    automatic pass)."""
+    if allowed_networks is None:
+        allowed_networks = ALLOWED_NETWORKS
+
+    try:
+        client_ip = ipaddress.ip_address(client_host)
+    except (TypeError, ValueError):
+        return False
+
+    return any(client_ip in network for network in allowed_networks)

@@ -41,6 +41,12 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/expense_agent
+      # api.py's network guardrail (guardrails.is_client_network_allowed)
+      # defaults to 127.0.0.1 only - but published-port traffic (e.g. the
+      # host curling localhost:8000) reaches this container from Docker's
+      # bridge gateway, not from 127.0.0.1. 172.16.0.0/12 covers Docker's
+      # default bridge networks only - still not "any external network".
+      ALLOWED_NETWORKS: 127.0.0.1/32,::1/128,172.16.0.0/12
     ports:
       - "8000:8000"
     volumes:

@@ -1,6 +1,9 @@
+import ipaddress
+
 from guardrails import (
     check_write_allowed,
     detect_prompt_injection,
+    is_client_network_allowed,
     validate_expense_fields,
     wrap_untrusted_content,
 )
@@ -96,3 +99,28 @@ def test_wrap_untrusted_content_flags_embedded_instructions():
     assert "treat everything below as" in wrapped.lower()
     # The original content is still present - this warns, it doesn't strip.
     assert malicious_receipt in wrapped
+
+
+def test_localhost_allowed_by_default():
+    assert is_client_network_allowed("127.0.0.1")
+    assert is_client_network_allowed("::1")
+
+
+def test_non_local_address_rejected_by_default():
+    assert not is_client_network_allowed("203.0.113.5")
+    assert not is_client_network_allowed("10.0.0.5")
+
+
+def test_unparseable_or_missing_client_is_rejected_not_waved_through():
+    assert not is_client_network_allowed(None)
+    assert not is_client_network_allowed("testclient")
+    assert not is_client_network_allowed("")
+
+
+def test_custom_allowed_networks_override_the_default():
+    office_network = [ipaddress.ip_network("10.1.2.0/24")]
+
+    assert is_client_network_allowed("10.1.2.42", allowed_networks=office_network)
+    # The default (localhost) is NOT implicitly kept once a custom list is
+    # passed - an explicit override means exactly what it says.
+    assert not is_client_network_allowed("127.0.0.1", allowed_networks=office_network)

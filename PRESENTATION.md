@@ -124,7 +124,7 @@ Two model calls bracket exactly one retrieval step — never conflated.
 
 # 11. Guardrails, Testing, and CI/CD
 
-- **Guardrails as code, not just prompt text:** `write_expense_record` is blocked in the tool-dispatch loop unless a document was actually read earlier in the conversation — doesn't depend on the model choosing to comply. Field validation (category/total) returns a clean error instead of crashing on a bad value. A basic regex guard screens for prompt-injection phrasing before any LLM call.
+- **Guardrails as code, not just prompt text:** `write_expense_record` is blocked in the tool-dispatch loop unless a document was actually read earlier in the conversation — doesn't depend on the model choosing to comply. Field validation (category/total) returns a clean error instead of crashing on a bad value. Regex guards screen for both direct prompt injection (the chat question) and indirect injection (a crafted document's own content). A FastAPI middleware restricts the API to an allowed network (localhost by default) before any route runs — verified live: localhost gets 200, a real LAN IP gets 403.
 - **36 tests**, nothing mocked for the agent-behavior ones — real OpenAI calls, same as production.
 - **CI:** every push/PR runs the full suite against a real pgvector-backed Postgres service in GitHub Actions.
 
