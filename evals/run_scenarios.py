@@ -27,7 +27,7 @@ def run_all(scenarios_path='evals/scenarios.csv', output_path='evals/results.jso
         print(f"[{i + 1}/{len(scenarios)}] {question}")
 
         start = time.time()
-        answer, tool_calls = run_agent_traced(question)
+        answer, tool_calls = run_agent_traced(question, "household-1")
         elapsed = time.time() - start
 
         results.append({

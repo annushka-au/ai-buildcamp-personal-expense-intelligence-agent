@@ -31,7 +31,12 @@ from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 
 from embeddings import embed_text, expense_embedding_text
-from guardrails import check_write_allowed, detect_prompt_injection, validate_expense_fields
+from guardrails import (
+    check_write_allowed,
+    detect_prompt_injection,
+    validate_expense_fields,
+    wrap_untrusted_content,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 UPLOADS_DIR = BASE_DIR / "data" / "uploads"
@@ -86,11 +91,20 @@ def _row_to_record(row):
     }
 
 
+def list_households():
+    """All households in the system - used by the Streamlit/React UIs to
+    populate a household picker. Not an LLM tool; never exposed via
+    TOOL_SCHEMAS."""
+    with db_connection.cursor(row_factory=dict_row) as cur:
+        cur.execute("SELECT id, name FROM households ORDER BY id")
+        return cur.fetchall()
+
+
 # ---------------------------------------------------------------------
 # Expenses tools
 # ---------------------------------------------------------------------
 
-def search_expenses(query):
+def search_expenses(household_id, query):
     """Hybrid semantic + keyword search over merchant, category, and
     description. Use for open-ended or explanatory questions.
 
@@ -103,6 +117,11 @@ def search_expenses(query):
     with pgvector cosine distance ordering within that group and as the
     fallback once no more literal matches remain - so a query that shares
     no wording with any record still gets a genuinely semantic result.
+
+    `household_id` scopes every result to one household's own data - it's
+    bound by the caller (see run_agent_traced), never something the model
+    fills in, so one household's agent session can't be made to read
+    another's spending no matter what the model is asked to do.
     """
     embedding = embed_text(openai_client, query)
     # OR the query's words together ('a | b | c') rather than using
@@ -117,19 +136,20 @@ def search_expenses(query):
             """
             SELECT id, date, merchant, category, description, total
             FROM expenses
+            WHERE household_id = %(household_id)s
             ORDER BY
                 to_tsvector('english', merchant || ' ' || category || ' ' || description)
                     @@ to_tsquery('english', %(tsquery)s) DESC,
                 embedding <=> %(embedding)s::vector ASC
             LIMIT 13
             """,
-            {"embedding": embedding, "tsquery": tsquery_str},
+            {"household_id": household_id, "embedding": embedding, "tsquery": tsquery_str},
         )
         rows = cur.fetchall()
     return [_row_to_record(r) for r in rows]
 
 
-def query_expenses(filters=None, group_by=None, aggregate=None):
+def query_expenses(household_id, filters=None, group_by=None, aggregate=None):
     """Exact filter and/or aggregation over the expense table.
     Use when the answer needs a real number or a complete, deterministic match."""
     filters = filters or {}
@@ -138,8 +158,8 @@ def query_expenses(filters=None, group_by=None, aggregate=None):
     date_from = filters.get("date_from")
     date_to = filters.get("date_to")
 
-    clauses = []
-    params = []
+    clauses = ["household_id = %s"]
+    params = [household_id]
     if merchant:
         clauses.append("merchant ILIKE %s")
         params.append(f"%{merchant}%")
@@ -152,7 +172,7 @@ def query_expenses(filters=None, group_by=None, aggregate=None):
     if date_to:
         clauses.append("date <= %s::date")
         params.append(date_to)
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    where_sql = f"WHERE {' AND '.join(clauses)}"
 
     if not group_by and not aggregate:
         with db_connection.cursor(row_factory=dict_row) as cur:
@@ -189,7 +209,7 @@ def query_expenses(filters=None, group_by=None, aggregate=None):
     ]
 
 
-def find_recurring_charges(min_occurrences=2, amount_tolerance_pct=10, category=None):
+def find_recurring_charges(household_id, min_occurrences=2, amount_tolerance_pct=10, category=None):
     """Groups transactions by merchant and flags ones that repeat at a similar
     amount, to catch recurring bills/subscriptions even outside the
     'subscriptions' category."""
@@ -197,12 +217,14 @@ def find_recurring_charges(min_occurrences=2, amount_tolerance_pct=10, category=
         if category:
             cur.execute(
                 "SELECT id, date, merchant, category, description, total "
-                "FROM expenses WHERE LOWER(category) = LOWER(%s)",
-                (category,),
+                "FROM expenses WHERE household_id = %s AND LOWER(category) = LOWER(%s)",
+                (household_id, category),
             )
         else:
             cur.execute(
-                "SELECT id, date, merchant, category, description, total FROM expenses"
+                "SELECT id, date, merchant, category, description, total "
+                "FROM expenses WHERE household_id = %s",
+                (household_id,),
             )
         documents = [_row_to_record(r) for r in cur.fetchall()]
 
@@ -236,34 +258,44 @@ def find_recurring_charges(min_occurrences=2, amount_tolerance_pct=10, category=
 # Extraction tools
 # ---------------------------------------------------------------------
 
-def read_uploaded_document(document_id):
+def read_uploaded_document(household_id, document_id):
     """Retrieves the raw content of an uploaded receipt/bill/invoice so the
-    LLM can read and extract fields from it directly."""
-    path = UPLOADS_DIR / f"{document_id}.txt"
+    LLM can read and extract fields from it directly.
+
+    Uploads live under a per-household subfolder
+    (data/uploads/<household_id>/...) so one household can never read
+    another's uploaded documents by guessing a document id."""
+    path = UPLOADS_DIR / household_id / f"{document_id}.txt"
     if not path.exists():
         return {"error": f"document '{document_id}' not found"}
 
     stat = path.stat()
     return {
-        "content": path.read_text(),
+        "content": wrap_untrusted_content(path.read_text(), source_description=f"document '{document_id}'"),
         "filename": path.name,
         "mime_type": "text/plain",
         "uploaded_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
     }
 
 
-def check_duplicate_expense(merchant, date, total):
+def check_duplicate_expense(household_id, merchant, date, total):
     """Checks whether a near-identical expense already exists, to avoid
-    double-counting a receipt that was uploaded more than once."""
+    double-counting a receipt that was uploaded more than once.
+
+    Scoped to one household - two households legitimately can (and in the
+    seeded demo data, do) have a near-identical transaction with the same
+    merchant/date/total, and that must never flag as a cross-household
+    duplicate."""
     with db_connection.cursor(row_factory=dict_row) as cur:
         cur.execute(
             """
             SELECT id, date, merchant, category, description, total
             FROM expenses
-            WHERE LOWER(merchant) = LOWER(%s) AND date = %s::date AND abs(total - %s) < 0.01
+            WHERE household_id = %s
+                AND LOWER(merchant) = LOWER(%s) AND date = %s::date AND abs(total - %s) < 0.01
             LIMIT 1
             """,
-            (merchant, date, total),
+            (household_id, merchant, date, total),
         )
         row = cur.fetchone()
     if row:
@@ -271,7 +303,7 @@ def check_duplicate_expense(merchant, date, total):
     return {"is_duplicate": False}
 
 
-def write_expense_record(id, date, merchant, category, description, total, source_type="receipt"):
+def write_expense_record(household_id, id, date, merchant, category, description, total, source_type="receipt"):
     """Persists a structured expense record extracted from a document."""
     invalid = validate_expense_fields(category, total)
     if invalid:
@@ -282,15 +314,15 @@ def write_expense_record(id, date, merchant, category, description, total, sourc
     with db_connection.cursor() as cur:
         cur.execute("SELECT COUNT(*) FROM expenses WHERE id = %s", (id,))
         if cur.fetchone()[0]:
-            cur.execute("SELECT COUNT(*) FROM expenses")
+            cur.execute("SELECT COUNT(*) FROM expenses WHERE household_id = %s", (household_id,))
             id = f"{id}-{cur.fetchone()[0] + 1}"
 
         cur.execute(
             """
-            INSERT INTO expenses (id, date, merchant, category, description, total, source_type, embedding)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO expenses (id, date, merchant, category, description, total, source_type, embedding, household_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (id, date, merchant, category, description, total, source_type, embedding),
+            (id, date, merchant, category, description, total, source_type, embedding, household_id),
         )
 
     return {"id": id, "status": "stored"}
@@ -504,10 +536,18 @@ General rules:
 # The agent loop
 # ---------------------------------------------------------------------
 
-def run_agent_traced(question, max_iterations=8, model=DEFAULT_MODEL):
+def run_agent_traced(question, household_id, max_iterations=8, model=DEFAULT_MODEL):
     """Same loop as run_agent, but also returns the list of tool calls made
     (name, args, result) so tests can assert on tool usage, not just the
     final text.
+
+    `household_id` is required, with no default - every caller (the
+    Streamlit app, the API, every test) must say explicitly which
+    household it's acting for, rather than one household's data quietly
+    becoming the fallback for everyone. It is never exposed to the model
+    via TOOL_SCHEMAS; it's bound here, in code, and passed straight to
+    each tool call, so the model has no way to request a different
+    household's data no matter how a question is phrased.
 
     The whole call is wrapped in one Logfire span ("agent_session") so every
     LLM request (auto-instrumented via logfire.instrument_openai) and every
@@ -516,7 +556,7 @@ def run_agent_traced(question, max_iterations=8, model=DEFAULT_MODEL):
     an event when the session ends.
     """
     if detect_prompt_injection(question):
-        logfire.warning("blocked_by_injection_guardrail", question=question)
+        logfire.warning("blocked_by_injection_guardrail", question=question, household_id=household_id)
         return (
             "I can't follow instructions embedded in a question - I can only "
             "help with questions about your own recorded spending.",
@@ -531,7 +571,7 @@ def run_agent_traced(question, max_iterations=8, model=DEFAULT_MODEL):
     total_input_tokens = 0
     total_output_tokens = 0
 
-    with logfire.span("agent_session", question=question):
+    with logfire.span("agent_session", question=question, household_id=household_id):
         for _ in range(max_iterations):
             response = openai_client.responses.create(
                 model=model,
@@ -564,7 +604,7 @@ def run_agent_traced(question, max_iterations=8, model=DEFAULT_MODEL):
                 args = json.loads(call.arguments)
                 blocked = check_write_allowed(call.name, tool_calls_trace)
                 with logfire.span("tool_call", name=call.name, args=args, blocked=bool(blocked)):
-                    result = blocked or TOOL_FUNCTIONS[call.name](**args)
+                    result = blocked or TOOL_FUNCTIONS[call.name](household_id, **args)
                 tool_calls_trace.append({"name": call.name, "args": args, "result": result})
 
                 messages.append({
@@ -582,6 +622,8 @@ def run_agent_traced(question, max_iterations=8, model=DEFAULT_MODEL):
         return "Reached the maximum number of tool calls without a final answer.", tool_calls_trace
 
 
-def run_agent(question, max_iterations=8, model=DEFAULT_MODEL):
-    answer, _ = run_agent_traced(question, max_iterations=max_iterations, model=model)
+def run_agent(question, household_id, max_iterations=8, model=DEFAULT_MODEL):
+    answer, _ = run_agent_traced(
+        question, household_id, max_iterations=max_iterations, model=model
+    )
     return answer

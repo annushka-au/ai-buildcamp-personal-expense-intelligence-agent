@@ -29,11 +29,13 @@
 
 | Direction | What it does | Status |
 |---|---|---|
-| **1. Collection** | Document → structured record | ✅ Built |
+| **1. Collection** | Document → structured record (interactive + batch) | ✅ Built |
 | **2. Analysis** | Question → grounded answer | ✅ Built |
-| **3. Dashboarding** | Visual trends, budgets, alerts | ❌ Not started |
+| **3. Dashboarding** | Category/month trends, recurring charges | ✅ Built |
 
-Collection and Analysis share one agent today; Dashboarding is a documented future direction.
+All three are built: Collection and Analysis share one agent; Dashboarding
+reads the same underlying data through a separate Streamlit page and a
+React view.
 
 ---
 
@@ -62,8 +64,8 @@ The **read-only** side. The agent picks one of three tools per question:
 
 **Retrieval-Augmented Generation = retrieve real data, then answer using it.**
 
-- The `search_expenses` tool indexes every transaction (merchant, category, description) at startup.
-- When a question is open-ended, that tool retrieves the most relevant **real** transactions.
+- The `search_expenses` tool ranks transactions by **pgvector cosine similarity** over `text-embedding-3-small` embeddings, fused with Postgres full-text search.
+- Pure vector similarity alone wasn't enough on its own: it ranked this dataset's two biggest transactions (a flight, a washing machine) too low for a "why was spending high" question, since their wording reads as ordinary purchases, not "expensive". Rows matching a literal query term (e.g. the named month) are now ranked first as a group, with cosine distance as the tie-breaker and the fallback.
 - Those retrieved records are handed back to the model as context — the model answers from them, not from memory or a guess.
 
 **Example:** *"Why were my expenses high in September?"* → retrieves the Qantas flight, the washing machine replacement, the bulk grocery run → answer cites all three, with real dollar amounts.
@@ -109,21 +111,22 @@ Two model calls bracket exactly one retrieval step — never conflated.
 
 ---
 
-# 10. Current Tech Stack (Prototype Stage)
+# 10. Current Tech Stack
 
-- **Data:** a flat JSON file, loaded into memory at startup — no real database yet.
-- **Search:** `minsearch`, an in-memory keyword index — a lightweight stand-in for real vector search.
-- **Interface:** a minimal Streamlit chat app — built to collect real usage data, not for production.
-- Deliberately simple, to prove the agent logic works before investing in infrastructure.
+- **Data:** PostgreSQL — real schema, constraints, SQL aggregation (`query_expenses`), not an in-memory list.
+- **Multi-tenant:** two isolated households, `household_id` required by every tool and never exposed to the model - it can't request another household's data by phrasing a question differently.
+- **Search:** pgvector cosine similarity + Postgres full-text, fused (see slide 6).
+- **Interface:** both a Streamlit prototype (`app.py` + a Dashboard page) and a React frontend behind a FastAPI layer (`api.py`), sharing the same underlying tools.
+- **Ingestion:** interactive (chat upload) and batch (`ingest.py` scans stage folders, extracts/reconciles receipts, parses bank CSVs).
+- **Containerized:** `docker compose up` runs the entire stack — Postgres+pgvector, the API, the Streamlit app, the React frontend.
 
 ---
 
-# 11. Planned Architecture
+# 11. Guardrails, Testing, and CI/CD
 
-- **PostgreSQL** — becomes the real system of record for transactions.
-- **pgvector or Elasticsearch** — real semantic search, replacing the in-memory index.
-  - Postgres stays the source of truth; the search engine holds a search-optimized copy, joined by transaction ID.
-- **React** — a real frontend, replacing the Streamlit prototype, supporting chat *and* the future dashboard side by side.
+- **Guardrails as code, not just prompt text:** `write_expense_record` is blocked in the tool-dispatch loop unless a document was actually read earlier in the conversation — doesn't depend on the model choosing to comply. Field validation (category/total) returns a clean error instead of crashing on a bad value. A basic regex guard screens for prompt-injection phrasing before any LLM call.
+- **36 tests**, nothing mocked for the agent-behavior ones — real OpenAI calls, same as production.
+- **CI:** every push/PR runs the full suite against a real pgvector-backed Postgres service in GitHub Actions.
 
 ---
 
@@ -137,6 +140,13 @@ Running 24 real queries surfaced three genuine bugs, all fixed the same day:
 
 All three fixed by tightening the agent's instructions — then verified with live re-runs.
 
+**A second, later finding:** re-running the Week 6 eval suite (52 scenarios)
+against the Postgres-backed agent caught the model writing an expense
+record from a bare chat claim ("I bought a TV for $899 yesterday"), with no
+document behind it. A prompt-only rule isn't a guarantee — this one got
+fixed twice: once in `AGENT_INSTRUCTIONS`, and again as a **code-level
+guardrail** that blocks the write regardless of what the model decides.
+
 ---
 
 # 13. Why This Matters
@@ -149,8 +159,8 @@ All three fixed by tightening the agent's instructions — then verified with li
 
 # 14. Summary & Next Steps
 
-**Built today:** extraction + Q&A agent, RAG-based retrieval, full observability, a working chat prototype, real usage data.
+**Built today:** extraction + Q&A agent (interactive + batch ingestion), hybrid RAG retrieval (pgvector + full-text), a PostgreSQL system of record, multi-household isolation (two households, `household_id` required and code-bound through every tool), a dashboard (Streamlit + React), code-level guardrails, full observability, Docker + CI/CD, and real usage/eval data.
 
-**Next:** PostgreSQL + real vector search, a React frontend, and the dashboarding direction.
+**Next:** real authentication in front of the multi-household model (today it's tenant isolation, not an identity check); a long-running file watcher for the stage folders (today, an on-demand pass); budget comparisons and anomaly flags on the dashboard.
 
 **The core idea stays constant throughout:** every answer must trace back to a real transaction.

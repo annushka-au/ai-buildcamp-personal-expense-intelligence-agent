@@ -90,22 +90,28 @@ def infer_merchant_and_category(raw_description):
     return json.loads(response.output_text)
 
 
-def _already_staged(file_name):
+def _already_staged(household_id, file_name):
+    """Scoped to (household_id, file_name), not file_name alone - the
+    physical stage folder is shared, so the same file name can legitimately
+    be processed once per household across separate ingestion runs."""
     with db_connection.cursor() as cur:
-        cur.execute("SELECT 1 FROM staged_files WHERE file_name = %s", (file_name,))
+        cur.execute(
+            "SELECT 1 FROM staged_files WHERE household_id = %s AND file_name = %s",
+            (household_id, file_name),
+        )
         return cur.fetchone() is not None
 
 
-def _stage_file(file_name, source_type):
+def _stage_file(household_id, file_name, source_type):
     with db_connection.cursor() as cur:
         cur.execute(
             """
             INSERT INTO staged_files
-                (file_name, source_type, arrival_source, status, processing_started_at)
-            VALUES (%s, %s, 'manual_copy', 'in_progress', now())
+                (household_id, file_name, source_type, arrival_source, status, processing_started_at)
+            VALUES (%s, %s, %s, 'manual_copy', 'in_progress', now())
             RETURNING id
             """,
-            (file_name, source_type),
+            (household_id, file_name, source_type),
         )
         return cur.fetchone()[0]
 
@@ -123,13 +129,13 @@ def _finish_staging(staged_id, result, expense_id=None, notes=None):
         )
 
 
-def process_receipt(path):
+def process_receipt(household_id, path):
     file_name = path.name
-    if _already_staged(file_name):
-        logger.info("Skipping already-staged receipt: %s", file_name)
+    if _already_staged(household_id, file_name):
+        logger.info("Skipping already-staged receipt: %s (%s)", file_name, household_id)
         return
 
-    staged_id = _stage_file(file_name, "receipt")
+    staged_id = _stage_file(household_id, file_name, "receipt")
 
     try:
         extracted = extract_and_validate_receipt(path)
@@ -152,7 +158,7 @@ def process_receipt(path):
     category = extracted["category_guess"]
     description = f"{merchant} receipt - {len(extracted['line_items'])} item(s)"
 
-    dup = check_duplicate_expense(merchant, date, total)
+    dup = check_duplicate_expense(household_id, merchant, date, total)
     if dup["is_duplicate"]:
         _finish_staging(
             staged_id,
@@ -164,18 +170,19 @@ def process_receipt(path):
 
     expense_id = f"receipt-{uuid.uuid4().hex[:8]}"
     write_expense_record(
-        expense_id, date, merchant, category, description, total, source_type="receipt"
+        household_id, expense_id, date, merchant, category, description, total,
+        source_type="receipt",
     )
     _finish_staging(staged_id, "success", expense_id=expense_id)
 
 
-def process_bank_statement(path):
+def process_bank_statement(household_id, path):
     file_name = path.name
-    if _already_staged(file_name):
-        logger.info("Skipping already-staged bank statement: %s", file_name)
+    if _already_staged(household_id, file_name):
+        logger.info("Skipping already-staged bank statement: %s (%s)", file_name, household_id)
         return
 
-    staged_id = _stage_file(file_name, "bank_statement")
+    staged_id = _stage_file(household_id, file_name, "bank_statement")
 
     try:
         transactions = parse_bank_statement_csv(path)
@@ -198,14 +205,14 @@ def process_bank_statement(path):
         merchant = inferred["merchant"]
         category = inferred["category"]
 
-        dup = check_duplicate_expense(merchant, date, txn["amount"])
+        dup = check_duplicate_expense(household_id, merchant, date, txn["amount"])
         if dup["is_duplicate"]:
             duplicates += 1
             continue
 
         expense_id = f"bank-{uuid.uuid4().hex[:8]}"
         write_expense_record(
-            expense_id, date, merchant, category, txn["description"], txn["amount"],
+            household_id, expense_id, date, merchant, category, txn["description"], txn["amount"],
             source_type="bank_statement",
         )
         written += 1
@@ -231,14 +238,22 @@ def process_bank_statement(path):
     )
 
 
-def run_ingestion():
+def run_ingestion(household_id):
+    """One on-demand pass over both stage folders, processing every
+    waiting file for `household_id`. The physical stage folder is shared,
+    not split per household - run once per household when you have files
+    from more than one waiting (see README's "Ingestion staging")."""
     staged = scan_all_stage_folders()
     for path in staged["receipt"]:
-        process_receipt(path)
+        process_receipt(household_id, path)
     for path in staged["bank_statement"]:
-        process_bank_statement(path)
+        process_bank_statement(household_id, path)
 
 
 if __name__ == "__main__":
+    import sys
+
     logging.basicConfig(level=logging.INFO)
-    run_ingestion()
+    if len(sys.argv) != 2:
+        sys.exit("Usage: python ingest.py <household_id>")
+    run_ingestion(sys.argv[1])

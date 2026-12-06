@@ -11,12 +11,20 @@ dashboard can never disagree about what the data says.
 import pandas as pd
 import streamlit as st
 
-from agent import find_recurring_charges, query_expenses
+from agent import find_recurring_charges, list_households, query_expenses
 
 st.set_page_config(page_title="Expense Dashboard", page_icon="📊")
 st.title("📊 Spending Dashboard")
 
-by_category = query_expenses(group_by="category", aggregate="sum")
+# Same session_state key as app.py's picker, so a household chosen on
+# either page is remembered when you switch between them.
+households = list_households()
+selected_household = st.selectbox(
+    "Household", households, format_func=lambda h: h["name"], key="household"
+)
+household_id = selected_household["id"]
+
+by_category = query_expenses(household_id, group_by="category", aggregate="sum")
 if by_category:
     st.subheader("Spend by category")
     df = pd.DataFrame(by_category).set_index("group")
@@ -24,14 +32,14 @@ if by_category:
 else:
     st.info("No expense records yet.")
 
-by_month = query_expenses(group_by="month", aggregate="sum")
+by_month = query_expenses(household_id, group_by="month", aggregate="sum")
 if by_month:
     st.subheader("Spend by month")
     df = pd.DataFrame(by_month).set_index("group")
     st.line_chart(df["value"])
 
 st.subheader("Recurring charges")
-recurring = find_recurring_charges()
+recurring = find_recurring_charges(household_id)
 if recurring:
     table = [
         {

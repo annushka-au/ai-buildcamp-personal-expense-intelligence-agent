@@ -137,6 +137,13 @@ Elasticsearch (the other option originally considered alongside pgvector)
 wasn't needed - one engine, one connection, one transaction boundary
 covers this project's actual scale.
 
+**Multi-tenant.** Every `expenses`/`staged_files` row carries a
+`household_id`, and every tool function takes it as a required, code-bound
+parameter, never part of `TOOL_SCHEMAS` - the model can't request another
+household's data no matter how a question is phrased. See README.md's
+"Multi-household support" for the isolation guarantees this actually
+proves (and what it deliberately doesn't - real authentication).
+
 ## UI layer
 
 **Two interfaces, sharing one API-equivalent surface:**

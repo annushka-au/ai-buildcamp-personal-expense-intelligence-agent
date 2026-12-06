@@ -59,6 +59,10 @@ INSERT INTO result_dictionary (code, label, description, sort_order) VALUES
 CREATE TABLE staged_files (
     id                     BIGSERIAL PRIMARY KEY,
     file_name              TEXT NOT NULL,
+    -- Which household an ingestion run was processing files for - see
+    -- households in schema.sql. A single ingest.py run is dedicated to
+    -- one household at a time (see README's "Ingestion staging").
+    household_id           TEXT NOT NULL REFERENCES households(id),
     -- Set directly from which stage subfolder the file was found in
     -- (data/stage/bank_statements/ vs data/stage/receipts/) - known for
     -- certain at arrival time, not inferred from the extension afterward.
@@ -83,3 +87,4 @@ CREATE TABLE staged_files (
 CREATE INDEX idx_staged_files_status       ON staged_files (status);
 CREATE INDEX idx_staged_files_arrived_at   ON staged_files (arrived_at);
 CREATE INDEX idx_staged_files_source_type  ON staged_files (source_type);
+CREATE INDEX idx_staged_files_household    ON staged_files (household_id);

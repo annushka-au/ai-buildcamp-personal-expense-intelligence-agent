@@ -97,6 +97,42 @@ That's it. `OLLAMA_MODEL` can override the model name if you pull a
 different one; cost tracking correctly reports `$0.00` for local models
 automatically, with no extra configuration.
 
+## Multi-household support
+
+The seeded database has **two** households - "The Original Household" and
+"The Chen Household" - with completely separate, non-overlapping
+transaction data (different merchants, different totals, even a same-day
+same-category Netflix/Spotify subscription that must never cross-match as
+a duplicate between them). Every UI (Streamlit, React) shows a household
+picker at the top; the chat, the dashboard, and ingestion all read/write
+only the selected household's data.
+
+This is enforced in `agent.py`, not just in the UI: every tool function
+(`search_expenses`, `query_expenses`, `find_recurring_charges`,
+`read_uploaded_document`, `check_duplicate_expense`,
+`write_expense_record`) takes `household_id` as a required, code-bound
+parameter - it is **never** part of `TOOL_SCHEMAS`, so the model has no
+way to request a different household's data no matter how a question is
+phrased. `run_agent_traced(question, household_id)` requires it with no
+default, so a caller can't accidentally fall back to "whichever household
+happens to be first" instead of being explicit.
+
+`tests/test_multi_household.py` proves the isolation directly: querying,
+searching, and finding recurring charges for one household never returns
+the other's rows; a same-merchant/same-date/same-amount transaction in one
+household doesn't falsely duplicate-match the other's; a record written
+for one household is invisible when querying the other; and
+`read_uploaded_document` can't read another household's upload by id.
+
+**What this is not:** real authentication. `household_id` is a trusted
+parameter from the caller (the UI's picker, or whoever calls the API
+directly) - nothing here verifies that the caller is actually a member of
+that household. A production deployment would put real auth (sessions,
+JWTs, whatever fits) in front of `api.py`, which would supply the
+authenticated user's `household_id` itself rather than trusting a request
+body field. `GET /households` lists every tenant openly for exactly the
+same reason a real deployment wouldn't ship it as-is.
+
 ## API + React frontend
 
 The planned React frontend (see `ARCHITECTURE.md`'s "UI layer") sits behind
@@ -107,9 +143,10 @@ Start the API:
 
     uv run uvicorn api:app --reload
 
-This serves `POST /chat` (same shape as the Streamlit chat: a question in,
-an answer plus the tool-call trace out) and `GET /dashboard` (the same
-three aggregates `pages/Dashboard.py` shows) at `http://localhost:8000`.
+This serves `GET /households` (lists every household - see "Multi-household
+support" above), `POST /chat` (`{question, household_id}` in, an answer
+plus the tool-call trace out), and `GET /dashboard?household_id=...` (the
+same three aggregates `pages/Dashboard.py` shows) at `http://localhost:8000`.
 
 Start the frontend (in a separate terminal):
 
@@ -118,9 +155,9 @@ Start the frontend (in a separate terminal):
     npm install
     npm run dev
 
-Opens at `http://localhost:5173`, with a Chat view and a Dashboard view
-(built with `recharts`) - the same two Streamlit pages, as a real React
-app.
+Opens at `http://localhost:5173`, with a household picker, a Chat view, and
+a Dashboard view (built with `recharts`) - the same two Streamlit pages, as
+a real React app.
 
 ## Docker
 
@@ -145,9 +182,9 @@ build required.
 
 4. Try it:
 
-       curl http://localhost:8000/dashboard
+       curl "http://localhost:8000/dashboard?household_id=household-1"
        curl -X POST http://localhost:8000/chat -H "Content-Type: application/json" \
-         -d '{"question": "How much did I spend on groceries in September?"}'
+         -d '{"question": "How much did I spend on groceries in September?", "household_id": "household-1"}'
 
 5. Optionally, the Streamlit app and the React frontend too:
 
@@ -163,7 +200,7 @@ an empty database).
 `.github/workflows/tests.yml` runs the full test suite on every push to
 `main` and every pull request: a `pgvector/pgvector:pg17` Postgres service,
 schema + staging SQL applied, `db/seed_expenses.py` run, then
-`uv run python -m pytest -v` - the same 36 tests, nothing mocked, that run
+`uv run python -m pytest -v` - the same 48 tests, nothing mocked, that run
 locally.
 
 Required repository secret: **`OPENAI_API_KEY`** (Settings → Secrets and
@@ -218,7 +255,7 @@ Run the test suite:
 
 This is currently just a dry prototype - a single simple test (`tests/test_agent.py`) covering one scenario (the agent must not hallucinate a dollar figure when asked about a category, like "entertainment", that doesn't exist in the data), as a first step before building out a fuller test suite.
 
-`tests/test_classify.py`, `tests/test_bank_statement.py`, `tests/test_stage_scanner.py`, and `tests/test_receipt_extraction.py` cover `classify.py`, `bank_statement.py`, `stage_scanner.py`, and `receipt_extraction.py` (the file-ingestion building blocks - see "Ingestion staging" below). These generate their own sample files on the fly using pytest's `tmp_path`, so no test data of any kind is committed to this repo - nothing to inspect or worry about there. `tests/test_ingest.py` covers `ingest.py`'s own orchestration (staging bookkeeping, dedup, writing) against the real database, with `extract_and_validate_receipt` stubbed for determinism and every created row cleaned up afterward. `tests/test_guardrails.py` covers `guardrails.py` - see "Guardrails" below.
+`tests/test_classify.py`, `tests/test_bank_statement.py`, `tests/test_stage_scanner.py`, and `tests/test_receipt_extraction.py` cover `classify.py`, `bank_statement.py`, `stage_scanner.py`, and `receipt_extraction.py` (the file-ingestion building blocks - see "Ingestion staging" below). These generate their own sample files on the fly using pytest's `tmp_path`, so no test data of any kind is committed to this repo - nothing to inspect or worry about there. `tests/test_ingest.py` covers `ingest.py`'s own orchestration (staging bookkeeping, dedup, writing) against the real database, with `extract_and_validate_receipt` stubbed for determinism and every created row cleaned up afterward. `tests/test_guardrails.py` covers `guardrails.py` - see "Guardrails" below. `tests/test_multi_household.py` proves the two seeded households' data never crosses - see "Multi-household support" above.
 
 ### Testing against your own real bank statement (manual, for now)
 
@@ -388,9 +425,11 @@ embeddings) fused with Postgres full-text search, replacing the earlier
 
        psql -d expense_agent -f db/schema.sql
 
-6. Apply the staging schema, then seed `expenses` from the synthetic
-   `data/expenses.json` dataset (computes each record's embedding - a
-   live OpenAI call, run once):
+6. Apply the staging schema, then seed `expenses` from **two** synthetic
+   datasets - `data/expenses.json` ("household-1") and
+   `data/expenses_household_2.json` ("household-2"), see "Multi-household
+   support" above - computing each record's embedding (live OpenAI calls,
+   run once):
 
        psql -d expense_agent -f db/staging.sql
        DATABASE_URL=postgresql://localhost/expense_agent uv run python db/seed_expenses.py
@@ -403,11 +442,13 @@ embeddings) fused with Postgres full-text search, replacing the earlier
 
 This creates `expenses`, with the same six fields as `data/expenses.json`
 (`id`, `date`, `merchant`, `category`, `description`, `total`) plus
-`source_type` and `embedding`, a `CHECK` constraint restricting `category`
-to the project's seven real categories, proper types (`DATE`, `NUMERIC` for
-money - not a float), and indexes on `date`, `category`, `merchant`, and
-`embedding` (HNSW, cosine) - the exact fields `query_expenses` and
-`search_expenses` actually use.
+`source_type`, `embedding`, and `household_id`, a `CHECK` constraint
+restricting `category` to the project's seven real categories, proper
+types (`DATE`, `NUMERIC` for money - not a float), and indexes on `date`,
+`category`, `merchant`, `household_id`, and `embedding` (HNSW, cosine) -
+the exact fields `query_expenses` and `search_expenses` actually use. It
+also creates `households` (`id`, `name`), seeded with `household-1` and
+`household-2` - see "Multi-household support" above.
 
 Connection details (host/port/credentials) are intentionally not covered
 here or committed anywhere in this repo - keep those in your own local
@@ -425,10 +466,13 @@ Both paths are configurable via `STAGE_BANK_DIR`/`STAGE_RECEIPTS_DIR` in
 `.env` (see `.env.example`) if you'd rather point them somewhere else;
 otherwise these two defaults are used.
 
-Drop real files into either folder, then run the ingestion pipeline (one
-on-demand pass over both folders - no long-running watcher yet):
+Drop real files into either folder, then run the ingestion pipeline for
+the household those files belong to (one on-demand pass over both folders
+- no long-running watcher yet; the physical folder is shared across
+households, so a run is always for exactly one household at a time - see
+"Multi-household support" below):
 
-    uv run python -c "from ingest import run_ingestion; run_ingestion()"
+    uv run python ingest.py household-1
 
 For each receipt, this extracts and reconciles it
 (`receipt_extraction.py`), checks for a duplicate, and writes a new
@@ -436,8 +480,10 @@ For each receipt, this extracts and reconciles it
 (`bank_statement.py`), infers a merchant and category per transaction via
 an LLM call, and does the same duplicate-check-then-write. Every file gets
 one row in `staged_files` tracking the outcome (`success`, `duplicate`,
-`needs_human_review`, or `failed`) - re-running `run_ingestion()` skips any
-file already recorded there, so it's safe to run repeatedly.
+`needs_human_review`, or `failed`) - re-running `run_ingestion(household_id)`
+skips any file already recorded there *for that household*, so it's safe
+to run repeatedly, and the same file name can be processed once per
+household if the shared folder is reused across them.
 
 `db/staging.sql` (applied above, alongside `db/schema.sql`) adds:
 
@@ -470,7 +516,7 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 |---|---|---|
 | Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
 | Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
-| Testing | 4/4 | 36 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
+| Testing | 4/4 | 48 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
 | Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
@@ -488,12 +534,14 @@ this kind of project:
 |---|---|
 | UI | ✅ Streamlit (`app.py` + `pages/Dashboard.py`) **and** React (`frontend/` + `api.py`) |
 | Docker | ✅ `Dockerfile` + `docker-compose.yml` - `db` (Postgres+pgvector), `api`, `app`, `frontend`, and a one-off `seed` service; verified end to end (built, started, seeded, queried `/chat` and `/dashboard`, loaded both Streamlit pages) |
-| CI/CD | ✅ `.github/workflows/tests.yml` - full 36-test suite against a real `pgvector/pgvector` Postgres service, on every push/PR; verified locally against a disposable Postgres container before committing |
-| Guardrails | ✅ `guardrails.py` - see "Guardrails" above |
+| CI/CD | ✅ `.github/workflows/tests.yml` - full 48-test suite against a real `pgvector/pgvector` Postgres service, on every push/PR; verified locally against a disposable Postgres container before committing |
+| Guardrails | ✅ `guardrails.py` - direct + indirect prompt-injection guards, code-level write verification, field validation - see "Guardrails" above |
+| Multi-household (multi-tenant) | ✅ Two isolated households, `household_id` required and code-bound (never LLM-controlled) through every tool - see "Multi-household support" above |
 | Real deployment | ❌ Not done - everything above runs locally/in CI, nothing is hosted publicly. The course material itself treats a live deployment as optional ("you don't have to keep it running until evaluation finishes... record a demo or include screenshots instead") |
 
 Known gaps, not scored against the rubric but worth naming: no long-running
 file watcher for `data/stage/` (an on-demand pass today); dashboard budget
 comparisons and anomaly flags beyond the recurring-charges table aren't
-built; single-household/single-user scope throughout; the prompt-injection
-guard is a basic heuristic, not a complete defense.
+built; the prompt-injection guards are heuristic (regex-based), not a
+complete defense; `household_id` is tenant isolation, not authentication -
+nothing verifies a caller actually belongs to the household it claims.

@@ -17,6 +17,8 @@ import pytest
 import ingest
 from agent import db_connection, write_expense_record
 
+HOUSEHOLD = "household-1"
+
 
 @pytest.fixture
 def cleanup_staged():
@@ -61,8 +63,8 @@ def test_pending_file_is_processed_once_and_not_reprocessed(tmp_path, monkeypatc
         lambda p: _fake_extraction(merchant, "2026-11-01", 20.0),
     )
 
-    ingest.process_receipt(path)
-    ingest.process_receipt(path)  # second call on the same file must be a no-op
+    ingest.process_receipt(HOUSEHOLD, path)
+    ingest.process_receipt(HOUSEHOLD, path)  # second call on the same file must be a no-op
 
     with db_connection.cursor() as cur:
         cur.execute("SELECT count(*) FROM staged_files WHERE file_name = %s", (file_name,))
@@ -75,7 +77,7 @@ def test_pending_file_is_processed_once_and_not_reprocessed(tmp_path, monkeypatc
 def test_duplicate_receipt_is_marked_duplicate_not_reinserted(tmp_path, monkeypatch, cleanup_staged):
     merchant = f"Test Merchant {uuid.uuid4().hex[:8]}"
     existing_id = f"test-{uuid.uuid4().hex[:8]}"
-    write_expense_record(existing_id, "2026-11-02", merchant, "groceries", "pre-existing", 42.5)
+    write_expense_record(HOUSEHOLD, existing_id, "2026-11-02", merchant, "groceries", "pre-existing", 42.5)
 
     file_name = f"test-receipt-{uuid.uuid4().hex[:8]}.png"
     cleanup_staged.append(file_name)
@@ -87,7 +89,7 @@ def test_duplicate_receipt_is_marked_duplicate_not_reinserted(tmp_path, monkeypa
         lambda p: _fake_extraction(merchant, "2026-11-02", 42.5),
     )
 
-    ingest.process_receipt(path)
+    ingest.process_receipt(HOUSEHOLD, path)
 
     with db_connection.cursor() as cur:
         cur.execute(
@@ -113,7 +115,7 @@ def test_non_reconciling_receipt_is_marked_needs_human_review(tmp_path, monkeypa
         lambda p: _fake_extraction(merchant, "2026-11-03", 99.0, needs_human_review=True),
     )
 
-    ingest.process_receipt(path)
+    ingest.process_receipt(HOUSEHOLD, path)
 
     with db_connection.cursor() as cur:
         cur.execute(
@@ -125,3 +127,35 @@ def test_non_reconciling_receipt_is_marked_needs_human_review(tmp_path, monkeypa
 
         cur.execute("SELECT count(*) FROM expenses WHERE merchant = %s", (merchant,))
         assert cur.fetchone()[0] == 0  # nothing written for a flagged receipt
+
+
+def test_same_file_name_is_processed_independently_per_household(tmp_path, monkeypatch, cleanup_staged):
+    """The physical stage folder is shared, not split per household - the
+    same file name must be processed once per household, not skipped the
+    second time just because *some* household already handled it."""
+    file_name = f"test-receipt-{uuid.uuid4().hex[:8]}.png"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text("fake image bytes")
+
+    merchant = f"Test Merchant {uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(
+        ingest, "extract_and_validate_receipt",
+        lambda p: _fake_extraction(merchant, "2026-11-04", 15.0),
+    )
+
+    ingest.process_receipt("household-1", path)
+    ingest.process_receipt("household-2", path)  # same file, different household - not a no-op
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT count(*) FROM staged_files WHERE file_name = %s", (file_name,))
+        assert cur.fetchone()[0] == 2
+
+        cur.execute(
+            "SELECT count(DISTINCT household_id) FROM expenses WHERE merchant = %s", (merchant,)
+        )
+        assert cur.fetchone()[0] == 2
+
+    # cleanup_staged's teardown deletes every staged_files row matching this
+    # file_name (no household filter in that query), so both households'
+    # rows - and their linked expenses - are cleaned up automatically.

@@ -64,3 +64,29 @@ ON CONFLICT (code) DO NOTHING;
 ALTER TABLE expenses
     ADD COLUMN IF NOT EXISTS source_type TEXT NOT NULL DEFAULT 'receipt'
     REFERENCES source_type_dictionary(code);
+
+-- ---------------------------------------------------------------------
+-- households: multi-tenancy. Every expenses/staged_files row belongs to
+-- exactly one household - agent.py's tools take household_id as a
+-- required, code-bound parameter (never something the model fills in),
+-- so one household's chat session has no way to read or write another's
+-- data. This is tenant *isolation*, not authentication - nothing here
+-- verifies that whoever picked a household_id is actually a member of it;
+-- a real deployment would pair this with real auth in front of api.py.
+-- ---------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS households (
+    id   TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+);
+
+INSERT INTO households (id, name) VALUES
+    ('household-1', 'The Original Household'),
+    ('household-2', 'The Chen Household')
+ON CONFLICT (id) DO NOTHING;
+
+ALTER TABLE expenses
+    ADD COLUMN IF NOT EXISTS household_id TEXT NOT NULL DEFAULT 'household-1'
+    REFERENCES households(id);
+
+CREATE INDEX IF NOT EXISTS idx_expenses_household ON expenses (household_id);

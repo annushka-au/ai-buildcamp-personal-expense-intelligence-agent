@@ -12,13 +12,14 @@ import {
 } from "recharts";
 import { fetchDashboard } from "./api";
 
-export default function DashboardView() {
+export default function DashboardView({ householdId }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    fetchDashboard().then(setData).catch((err) => setError(err.message));
-  }, []);
+    setData(null);
+    fetchDashboard(householdId).then(setData).catch((err) => setError(err.message));
+  }, [householdId]);
 
   if (error) return <p className="error">Error: {error}</p>;
   if (!data) return <p>Loading…</p>;

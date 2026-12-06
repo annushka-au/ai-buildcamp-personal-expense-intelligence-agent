@@ -15,7 +15,7 @@ def test_agent_does_not_hallucinate_spending_for_unknown_category(agent):
     """
     question = "How much have I spent on entertainment?"
 
-    answer, tool_calls = agent.run_agent_traced(question)
+    answer, tool_calls = agent.run_agent_traced(question, "household-1")
 
     tool_names = collect_tool_names(tool_calls)
     assert "query_expenses" in tool_names, (

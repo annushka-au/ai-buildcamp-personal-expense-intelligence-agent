@@ -9,7 +9,7 @@ def test_explains_september_spike_with_specific_evidence(agent):
     "higher spending" in general.
     """
     question = "Why were my expenses unusually high in September?"
-    answer, tool_calls = agent.run_agent_traced(question)
+    answer, tool_calls = agent.run_agent_traced(question, "household-1")
 
     assert_criteria(answer, tool_calls, [
         "the agent called the 'search_expenses' tool rather than 'query_expenses', since this is an open-ended 'why' question rather than one needing an exact calculation or aggregation",

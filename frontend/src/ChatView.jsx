@@ -14,7 +14,7 @@ function renderWithBold(text) {
   );
 }
 
-export default function ChatView() {
+export default function ChatView({ householdId }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -29,7 +29,7 @@ export default function ChatView() {
     setLoading(true);
 
     try {
-      const { answer, tool_calls } = await sendChatMessage(question);
+      const { answer, tool_calls } = await sendChatMessage(question, householdId);
       setMessages((prev) => [
         ...prev,
         { role: "assistant", content: answer, toolCalls: tool_calls },

@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from agent import find_recurring_charges, query_expenses, run_agent_traced
+from agent import find_recurring_charges, list_households, query_expenses, run_agent_traced
 
 app = FastAPI(title="Personal Expense Intelligence Agent API")
 
@@ -29,6 +29,7 @@ app.add_middleware(
 
 class ChatRequest(BaseModel):
     question: str
+    household_id: str
 
 
 class ChatResponse(BaseModel):
@@ -36,18 +37,28 @@ class ChatResponse(BaseModel):
     tool_calls: list
 
 
+@app.get("/households")
+def households():
+    """Lets a client (the React frontend's household picker) discover which
+    households exist, rather than hardcoding ids. This is multi-tenancy,
+    not authentication - anyone calling this API can pick any household_id
+    they see here. A real deployment would put real auth in front of this
+    endpoint instead of listing every tenant openly."""
+    return list_households()
+
+
 @app.post("/chat", response_model=ChatResponse)
 def chat(request: ChatRequest):
-    answer, tool_calls = run_agent_traced(request.question)
+    answer, tool_calls = run_agent_traced(request.question, request.household_id)
     return {"answer": answer, "tool_calls": tool_calls}
 
 
 @app.get("/dashboard")
-def dashboard():
+def dashboard(household_id: str):
     """Same three calls pages/Dashboard.py's Streamlit page makes, so the
     React dashboard and the Streamlit one can never disagree."""
     return {
-        "by_category": query_expenses(group_by="category", aggregate="sum"),
-        "by_month": query_expenses(group_by="month", aggregate="sum"),
-        "recurring": find_recurring_charges(),
+        "by_category": query_expenses(household_id, group_by="category", aggregate="sum"),
+        "by_month": query_expenses(household_id, group_by="month", aggregate="sum"),
+        "recurring": find_recurring_charges(household_id),
     }

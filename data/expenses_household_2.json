@@ -1,0 +1,122 @@
+[
+  {
+    "id": "h2-exp-001",
+    "date": "2026-08-02",
+    "merchant": "IGA",
+    "category": "groceries",
+    "description": "August grocery shopping: fresh produce, dairy, and pantry items",
+    "total": 112.30
+  },
+  {
+    "id": "h2-exp-002",
+    "date": "2026-08-06",
+    "merchant": "AGL",
+    "category": "utilities",
+    "description": "August electricity bill",
+    "total": 102.75
+  },
+  {
+    "id": "h2-exp-003",
+    "date": "2026-08-09",
+    "merchant": "Yarra Valley Water",
+    "category": "utilities",
+    "description": "August water bill",
+    "total": 38.90
+  },
+  {
+    "id": "h2-exp-004",
+    "date": "2026-08-01",
+    "merchant": "Optus",
+    "category": "utilities",
+    "description": "August mobile and home internet plan",
+    "total": 89.00
+  },
+  {
+    "id": "h2-exp-005",
+    "date": "2026-08-14",
+    "merchant": "Myki",
+    "category": "transport",
+    "description": "August public transport top-up",
+    "total": 65.00
+  },
+  {
+    "id": "h2-exp-006",
+    "date": "2026-08-19",
+    "merchant": "Nando's",
+    "category": "dining",
+    "description": "Family dinner in August",
+    "total": 58.40
+  },
+  {
+    "id": "h2-exp-007",
+    "date": "2026-08-16",
+    "merchant": "IKEA",
+    "category": "household",
+    "description": "New bookshelf and storage boxes bought in August",
+    "total": 189.00
+  },
+  {
+    "id": "h2-exp-008",
+    "date": "2026-08-20",
+    "merchant": "Priceline Pharmacy",
+    "category": "health",
+    "description": "August prescription refill and vitamins",
+    "total": 44.20
+  },
+  {
+    "id": "h2-exp-009",
+    "date": "2026-08-01",
+    "merchant": "Spotify",
+    "category": "subscriptions",
+    "description": "August monthly music subscription",
+    "total": 12.99
+  },
+  {
+    "id": "h2-exp-010",
+    "date": "2026-09-03",
+    "merchant": "IGA",
+    "category": "groceries",
+    "description": "September grocery shopping: fresh produce, dairy, and pantry items",
+    "total": 118.60
+  },
+  {
+    "id": "h2-exp-011",
+    "date": "2026-09-07",
+    "merchant": "AGL",
+    "category": "utilities",
+    "description": "September electricity bill",
+    "total": 106.40
+  },
+  {
+    "id": "h2-exp-012",
+    "date": "2026-09-13",
+    "merchant": "IKEA",
+    "category": "household",
+    "description": "New desk lamp and rug bought in September",
+    "total": 95.50
+  },
+  {
+    "id": "h2-exp-013",
+    "date": "2026-09-18",
+    "merchant": "Myki",
+    "category": "transport",
+    "description": "September public transport top-up",
+    "total": 65.00
+  },
+  {
+    "id": "h2-exp-014",
+    "date": "2026-09-01",
+    "merchant": "Spotify",
+    "category": "subscriptions",
+    "description": "September monthly music subscription",
+    "total": 12.99
+  },
+  {
+    "id": "h2-exp-015",
+    "date": "2026-09-22",
+    "merchant": "JB Hi-Fi",
+    "category": "household",
+    "description": "Replacement laptop charger bought in September",
+    "total": 59.00
+  }
+]

@@ -150,6 +150,14 @@ of looping over records in application code. `ingest.py`'s `staged_files`
 table tracks every file that's ever landed in a stage folder, independent
 of `expenses`.
 
+**Multi-tenant: two households, isolated.** Every row in `expenses` and
+`staged_files` belongs to a `household_id`, and every `agent.py` tool
+takes it as a required, code-bound parameter rather than a model-fillable
+one — the LLM has no way to request another household's data regardless
+of phrasing. This is tenant isolation, not authentication: nothing yet
+verifies a caller actually belongs to the household it specifies (see
+"What's Still Open" below).
+
 **Semantic search: pgvector, fused with Postgres full-text search.**
 pgvector (a PostgreSQL extension storing vector embeddings alongside the
 structured row - one engine, one connection, one transactional boundary)
@@ -193,8 +201,11 @@ wording with any record still gets a genuinely semantic result.
 # 7. What's Still Open
 
 - A long-running file watcher for `data/stage/` — `ingest.py` today is an
-  on-demand pass (`run_ingestion()`), not a background watcher.
+  on-demand pass (`run_ingestion(household_id)`), not a background watcher.
 - Budget-versus-actual comparisons and anomaly flags on the dashboard,
   beyond the recurring-charges table.
-- Multi-user support — the data layer and agent are still single-household,
-  matching the original synthetic dataset's scope.
+- Real authentication in front of multi-tenancy: the data layer and agent
+  now serve multiple households (see README's "Multi-household support"),
+  with `household_id` required and code-bound through every tool - but
+  nothing yet verifies a caller is actually a member of the household it
+  claims. `household_id` is tenant isolation, not an identity check.
