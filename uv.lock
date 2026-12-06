@@ -1618,6 +1618,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "jupyter" },
+    { name = "pillow" },
     { name = "pytest" },
 ]
 
@@ -1633,6 +1634,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "jupyter", specifier = ">=1.1.1" },
+    { name = "pillow", specifier = ">=13.0.0" },
     { name = "pytest", specifier = ">=9.0.2" },
 ]
 

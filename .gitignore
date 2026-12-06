@@ -7,7 +7,10 @@ __pycache__/
 .DS_Store
 SESSION_LOG.md
 
-# Real files dropped here for manual/local testing (receipts, bank
-# statements) must never be committed - only the folder structure is.
-data/stage/*
-!data/stage/.gitkeep
+# Real files dropped here for manual/local testing must never be
+# committed - only the folder structure is. Bank statements and
+# receipts/invoices are kept in separate folders so they're never mixed.
+data/stage/bank_statements/*
+!data/stage/bank_statements/.gitkeep
+data/stage/receipts/*
+!data/stage/receipts/.gitkeep

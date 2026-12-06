@@ -1,17 +1,22 @@
 -- Staging/ingestion tracking for the document-collection flow.
 --
--- Every file that lands in the stage folder (data/stage/) gets one row in
--- staged_files, regardless of what eventually happens to it - this is the
--- audit trail for the Collection direction (see ARCHITECTURE.md), separate
--- from the `expenses` table, which only holds successfully extracted
--- records.
+-- Every file that lands in a stage folder (data/stage/bank_statements/ or
+-- data/stage/receipts/) gets one row in staged_files, regardless of what
+-- eventually happens to it - this is the audit trail for the Collection
+-- direction (see ARCHITECTURE.md), separate from the `expenses` table,
+-- which only holds successfully extracted records.
 --
 -- Valid status/result values live in their own dictionary tables rather
 -- than inline CHECK lists, so a new status can be added later with one
 -- INSERT instead of an ALTER TABLE migration, and each value carries a
 -- human-readable description alongside its code.
 --
+-- Requires db/schema.sql to have been applied first - staged_files
+-- references both expenses(id) and source_type_dictionary(code), which
+-- schema.sql creates.
+--
 -- Usage:
+--   psql -d expense_agent -f db/schema.sql   (if not already applied)
 --   psql -d expense_agent -f db/staging.sql
 
 DROP TABLE IF EXISTS staged_files;
@@ -54,6 +59,10 @@ INSERT INTO result_dictionary (code, label, description, sort_order) VALUES
 CREATE TABLE staged_files (
     id                     BIGSERIAL PRIMARY KEY,
     file_name              TEXT NOT NULL,
+    -- Set directly from which stage subfolder the file was found in
+    -- (data/stage/bank_statements/ vs data/stage/receipts/) - known for
+    -- certain at arrival time, not inferred from the extension afterward.
+    source_type            TEXT NOT NULL REFERENCES source_type_dictionary(code),
     arrival_source         VARCHAR(20) NOT NULL DEFAULT 'unknown' CHECK (arrival_source IN (
                                'manual_copy', 'network_share', 'unknown'
                            )),
@@ -71,5 +80,6 @@ CREATE TABLE staged_files (
     CHECK (processing_ended_at IS NULL OR processing_ended_at >= processing_started_at)
 );
 
-CREATE INDEX idx_staged_files_status      ON staged_files (status);
-CREATE INDEX idx_staged_files_arrived_at  ON staged_files (arrived_at);
+CREATE INDEX idx_staged_files_status       ON staged_files (status);
+CREATE INDEX idx_staged_files_arrived_at   ON staged_files (arrived_at);
+CREATE INDEX idx_staged_files_source_type  ON staged_files (source_type);
