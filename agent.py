@@ -16,6 +16,7 @@ testability:
 
 import os
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -24,11 +25,14 @@ from dotenv import load_dotenv
 load_dotenv(override=True)
 
 import logfire
+import psycopg
 from openai import OpenAI
-from minsearch import Index
+from pgvector.psycopg import register_vector
+from psycopg.rows import dict_row
+
+from embeddings import embed_text, expense_embedding_text
 
 BASE_DIR = Path(__file__).resolve().parent
-EXPENSES_PATH = BASE_DIR / "data" / "expenses.json"
 UPLOADS_DIR = BASE_DIR / "data" / "uploads"
 
 logfire.configure()
@@ -60,15 +64,25 @@ def cost_usd(model, input_tokens, output_tokens):
     prices = MODEL_PRICES.get(model, {"input": 0.0, "output": 0.0})
     return (input_tokens / 1_000_000) * prices["input"] + (output_tokens / 1_000_000) * prices["output"]
 
-with open(EXPENSES_PATH) as f:
-    documents = json.load(f)
+# Single module-level connection - a prototype's worth of concurrency (one
+# Streamlit/FastAPI process), not a pool. autocommit so each tool call's
+# writes are visible immediately, matching the old in-memory list's
+# immediate-read-after-write behavior.
+db_connection = psycopg.connect(os.environ["DATABASE_URL"], autocommit=True)
+register_vector(db_connection)
 
-index = Index(
-    text_fields=["merchant", "category", "description"],
-    keyword_fields=["category"],
-    vectorizer_params={"stop_words": "english"},
-)
-index.fit(documents)
+
+def _row_to_record(row):
+    """Normalizes a DB row (date as datetime.date, total as Decimal) into
+    the same plain dict shape the old data/expenses.json records had."""
+    return {
+        "id": row["id"],
+        "date": row["date"].isoformat(),
+        "merchant": row["merchant"],
+        "category": row["category"],
+        "description": row["description"],
+        "total": float(row["total"]),
+    }
 
 
 # ---------------------------------------------------------------------
@@ -76,9 +90,42 @@ index.fit(documents)
 # ---------------------------------------------------------------------
 
 def search_expenses(query):
-    """Semantic/fuzzy search over merchant, category, and description.
-    Use for open-ended or explanatory questions."""
-    return index.search(query, num_results=13)
+    """Hybrid semantic + keyword search over merchant, category, and
+    description. Use for open-ended or explanatory questions.
+
+    Pure vector similarity alone ranked this dataset's two biggest
+    transactions (a flight, a washing machine) far too low for a "why was
+    spending high" question - their wording reads as ordinary purchases,
+    not "expensive", and ranked below same-merchant routine bills from
+    other months. Rows that match a literal query term (e.g. the named
+    month) via Postgres full-text search are ranked first as a group,
+    with pgvector cosine distance ordering within that group and as the
+    fallback once no more literal matches remain - so a query that shares
+    no wording with any record still gets a genuinely semantic result.
+    """
+    embedding = embed_text(openai_client, query)
+    # OR the query's words together ('a | b | c') rather than using
+    # plainto_tsquery's implicit AND - an AND of every word in a whole
+    # question (including words like "unusually" no record's text will
+    # ever contain) matches nothing.
+    words = re.findall(r"\w+", query)
+    tsquery_str = " | ".join(words) if words else "''"
+
+    with db_connection.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT id, date, merchant, category, description, total
+            FROM expenses
+            ORDER BY
+                to_tsvector('english', merchant || ' ' || category || ' ' || description)
+                    @@ to_tsquery('english', %(tsquery)s) DESC,
+                embedding <=> %(embedding)s::vector ASC
+            LIMIT 13
+            """,
+            {"embedding": embedding, "tsquery": tsquery_str},
+        )
+        rows = cur.fetchall()
+    return [_row_to_record(r) for r in rows]
 
 
 def query_expenses(filters=None, group_by=None, aggregate=None):
@@ -90,53 +137,76 @@ def query_expenses(filters=None, group_by=None, aggregate=None):
     date_from = filters.get("date_from")
     date_to = filters.get("date_to")
 
-    def matches(r):
-        if merchant and merchant.lower() not in r["merchant"].lower():
-            return False
-        if category and r["category"].lower() != category.lower():
-            return False
-        if date_from and r["date"] < date_from:
-            return False
-        if date_to and r["date"] > date_to:
-            return False
-        return True
-
-    rows = [r for r in documents if matches(r)]
+    clauses = []
+    params = []
+    if merchant:
+        clauses.append("merchant ILIKE %s")
+        params.append(f"%{merchant}%")
+    if category:
+        clauses.append("LOWER(category) = LOWER(%s)")
+        params.append(category)
+    if date_from:
+        clauses.append("date >= %s::date")
+        params.append(date_from)
+    if date_to:
+        clauses.append("date <= %s::date")
+        params.append(date_to)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
     if not group_by and not aggregate:
-        return rows
+        with db_connection.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                f"SELECT id, date, merchant, category, description, total "
+                f"FROM expenses {where_sql} ORDER BY date",
+                params,
+            )
+            rows = cur.fetchall()
+        return [_row_to_record(r) for r in rows]
 
-    def group_key(r):
-        if group_by == "category":
-            return r["category"]
-        if group_by == "merchant":
-            return r["merchant"]
-        if group_by == "month":
-            return r["date"][:7]
-        return "all"
+    group_expr = {
+        "category": "category",
+        "merchant": "merchant",
+        "month": "to_char(date, 'YYYY-MM')",
+    }.get(group_by, "'all'")
 
-    groups = {}
-    for r in rows:
-        groups.setdefault(group_key(r), []).append(r["total"])
+    agg_expr = {
+        "count": "COUNT(*)",
+        "avg": "ROUND(AVG(total), 2)",
+    }.get(aggregate, "ROUND(SUM(total), 2)")  # default/"sum"
 
-    def apply_aggregate(values):
-        if aggregate == "count":
-            return len(values)
-        if aggregate == "avg":
-            return round(sum(values) / len(values), 2)
-        return round(sum(values), 2)  # default/"sum"
+    with db_connection.cursor() as cur:
+        cur.execute(
+            f"SELECT {group_expr} AS grp, {agg_expr} AS value "
+            f"FROM expenses {where_sql} GROUP BY {group_expr} ORDER BY {group_expr}",
+            params,
+        )
+        rows = cur.fetchall()
 
-    return [{"group": k, "value": apply_aggregate(v)} for k, v in sorted(groups.items())]
+    return [
+        {"group": grp, "value": int(value) if aggregate == "count" else float(value)}
+        for grp, value in rows
+    ]
 
 
 def find_recurring_charges(min_occurrences=2, amount_tolerance_pct=10, category=None):
     """Groups transactions by merchant and flags ones that repeat at a similar
     amount, to catch recurring bills/subscriptions even outside the
     'subscriptions' category."""
+    with db_connection.cursor(row_factory=dict_row) as cur:
+        if category:
+            cur.execute(
+                "SELECT id, date, merchant, category, description, total "
+                "FROM expenses WHERE LOWER(category) = LOWER(%s)",
+                (category,),
+            )
+        else:
+            cur.execute(
+                "SELECT id, date, merchant, category, description, total FROM expenses"
+            )
+        documents = [_row_to_record(r) for r in cur.fetchall()]
+
     by_merchant = {}
     for r in documents:
-        if category and r["category"].lower() != category.lower():
-            continue
         by_merchant.setdefault(r["merchant"], []).append(r)
 
     results = []
@@ -184,34 +254,39 @@ def read_uploaded_document(document_id):
 def check_duplicate_expense(merchant, date, total):
     """Checks whether a near-identical expense already exists, to avoid
     double-counting a receipt that was uploaded more than once."""
-    for r in documents:
-        if (
-            r["merchant"].lower() == merchant.lower()
-            and r["date"] == date
-            and abs(r["total"] - total) < 0.01
-        ):
-            return {"is_duplicate": True, "existing_record": r}
+    with db_connection.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT id, date, merchant, category, description, total
+            FROM expenses
+            WHERE LOWER(merchant) = LOWER(%s) AND date = %s::date AND abs(total - %s) < 0.01
+            LIMIT 1
+            """,
+            (merchant, date, total),
+        )
+        row = cur.fetchone()
+    if row:
+        return {"is_duplicate": True, "existing_record": _row_to_record(row)}
     return {"is_duplicate": False}
 
 
-def write_expense_record(id, date, merchant, category, description, total):
-    """Persists a structured expense record extracted from a document.
-    Stores to data/expenses.json for now; may move to Postgres later."""
-    existing_ids = {r["id"] for r in documents}
-    if id in existing_ids:
-        id = f"{id}-{len(documents) + 1}"
+def write_expense_record(id, date, merchant, category, description, total, source_type="receipt"):
+    """Persists a structured expense record extracted from a document."""
+    embedding = embed_text(openai_client, expense_embedding_text(merchant, category, description))
 
-    record = {
-        "id": id,
-        "date": date,
-        "merchant": merchant,
-        "category": category,
-        "description": description,
-        "total": total,
-    }
-    documents.append(record)
-    EXPENSES_PATH.write_text(json.dumps(documents, indent=2))
-    index.fit(documents)  # rebuild so the new record is searchable immediately
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM expenses WHERE id = %s", (id,))
+        if cur.fetchone()[0]:
+            cur.execute("SELECT COUNT(*) FROM expenses")
+            id = f"{id}-{cur.fetchone()[0] + 1}"
+
+        cur.execute(
+            """
+            INSERT INTO expenses (id, date, merchant, category, description, total, source_type, embedding)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (id, date, merchant, category, description, total, source_type, embedding),
+        )
 
     return {"id": id, "status": "stored"}
 
@@ -399,6 +474,12 @@ Tool selection rules - follow these exactly:
 - Call `write_expense_record` only after the record has been extracted and
   checked - never call it speculatively or before you have real values for
   every field.
+- Never call `write_expense_record` unless `read_uploaded_document` was
+  called earlier in the same conversation. A user describing a purchase in
+  chat (e.g. "I bought a TV for $899 yesterday", "add $50 cash for coffee")
+  is an unverified claim, not a document - decline, and ask them to upload
+  the receipt/bill/invoice first. Do not treat the user's own stated amount
+  as evidence, no matter how specific or plausible it sounds.
 
 General rules:
 - Ground every answer in the data returned by your tools. Cite the specific

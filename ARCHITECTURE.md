@@ -23,36 +23,47 @@ for any subscriptions I forgot about?"*
 
 ## The three directions
 
-The project has three distinct flows. Today, only the first two are
-implemented (behind one combined agent); the third is not yet built.
+The project has three distinct flows. All three are now built.
 
 ```
  1. COLLECTION                2. ANALYSIS                 3. DASHBOARDING
  ──────────────              ───────────────              ───────────────
  receipt/bill/invoice   →    structured records     →     visual trends,
- upload                      + natural-language            budgets, alerts
-      │                      Q&A over them                      │
-      │                           │                              │
-  Extraction Agent          Expenses/Q&A Agent              (not built -
-  (write-heavy)             (read-only)                      future work)
+ upload, or a stage          + natural-language            budgets, alerts
+ folder scanned by           Q&A over them                      │
+ ingest.py                        │                              │
+      │                      Expenses/Q&A Agent            pages/Dashboard.py
+  Extraction Agent           (read-only)                    + GET /dashboard
+  (write-heavy)
 ```
 
 ### 1. Collection - turning a document into a record
 
-**Status: implemented**, as part of the combined agent in `agent.py`.
+**Status: implemented**, two ways in:
 
-A user uploads a receipt/bill/invoice. The flow is:
-
-1. `read_uploaded_document` tool fetches the raw document content.
-2. **The LLM itself** extracts the structured fields (merchant, date,
-   category, description, total) as part of its own reasoning - this is
-   deliberately *not* a separate tool call. The model reads the document the
-   same way a person would, rather than running a fixed extraction pipeline.
-3. `check_duplicate_expense` checks whether this exact transaction (same
-   merchant/date/total) already exists, to avoid double-counting a receipt
-   uploaded twice.
-4. `write_expense_record` persists the new structured record, only once
-   extraction and the duplicate check are both done.
+- **Interactive, via the agent in `agent.py`** (chat upload flow):
+  1. `read_uploaded_document` tool fetches the raw document content.
+  2. **The LLM itself** extracts the structured fields (merchant, date,
+     category, description, total) as part of its own reasoning - this is
+     deliberately *not* a separate tool call. The model reads the document
+     the same way a person would, rather than running a fixed extraction
+     pipeline.
+  3. `check_duplicate_expense` checks whether this exact transaction (same
+     merchant/date/total) already exists, to avoid double-counting a
+     receipt uploaded twice.
+  4. `write_expense_record` persists the new structured record, only once
+     extraction and the duplicate check are both done.
+- **Batch, via `ingest.py`** (stage-folder flow, see README.md's
+  "Ingestion staging"): `stage_scanner.py` finds what's waiting in
+  `data/stage/{receipts,bank_statements}/`; `receipt_extraction.py`
+  extracts and reconciles receipt images (self-correcting on a failed
+  reconciliation, flagging `needs_human_review` if it still doesn't
+  balance); `bank_statement.py` parses a CSV's raw transaction rows, which
+  `ingest.py` then runs through an LLM merchant/category inference step
+  (lower-confidence than a receipt's own itemized detail - no receipt to
+  check against). Both paths share the same duplicate-check-then-write
+  logic as the interactive flow, and record one `staged_files` row per
+  file with the outcome.
 
 This is the **write-heavy** side of the system - the only flow that mutates
 data.
@@ -69,9 +80,10 @@ over the OpenAI Responses API) picks the right tool for the question:
   spending high in September?"). This is the project's **RAG** component:
   it retrieves the relevant transaction records as context, which the model
   then reasons over and cites in its answer, rather than answering from
-  memory. Currently backed by `minsearch` (an in-memory TF-IDF index) as a
-  lightweight stand-in for a real retrieval backend - see "Data layer"
-  below.
+  memory. Backed by pgvector cosine similarity over
+  `text-embedding-3-small` embeddings, fused with Postgres full-text
+  ranking - see "Data layer" below for why pure vector similarity alone
+  wasn't enough on its own.
 - **`query_expenses`** - exact filtering and aggregation (sum/count/avg,
   grouped by category/month/merchant). Used whenever the answer needs a
   real, deterministic number rather than a retrieved/ranked result.
@@ -82,12 +94,14 @@ This is the **read-only** side of the system - it never writes data.
 
 ### 3. Dashboarding - visual, not conversational, access to the same data
 
-**Status: not built.** Planned as a future direction, not yet scoped or
-started. The idea: a visual view of the same underlying data the agent
-already reasons over (spending by category/month, trend lines, budget vs.
-actual, anomaly flags) - complementary to the chat interface, not a
-replacement for it. Chat answers a specific question; a dashboard shows the
-shape of spending at a glance.
+**Status: implemented** (first cut). `pages/Dashboard.py` (a second
+Streamlit page, next to `app.py`'s chat) and `GET /dashboard` (the FastAPI
+equivalent for the React frontend) both show: spend by category, spend by
+month, and a recurring-charges table. All three numbers come from
+`agent.py`'s own `query_expenses`/`find_recurring_charges` - the same tools
+the chat agent calls - so chat and dashboard can never disagree. Budget
+comparisons and anomaly flags beyond "this merchant recurs" aren't built
+yet.
 
 ## Where RAG, Agents, and Tools show up
 
@@ -98,67 +112,55 @@ shape of spending at a glance.
 | **RAG** | `search_expenses`: retrieves relevant expense records as context, the model answers grounded in that retrieved context rather than from its own training data or guesswork. |
 | **Monitoring** | `logfire.instrument_openai()` + a `logfire.span("agent_session")` per interaction, a nested `tool_call` span per tool dispatch, and a `session_cost` event with accumulated token usage - every LLM call, tool call, and cost is traceable per session. |
 
-## Data layer - current state vs. planned
+## Data layer
 
-**Current state: no real database.** All expense records live in a single
-flat file, `data/expenses.json`, loaded into memory and indexed with
-`minsearch` (TF-IDF) at process startup. This is fine for a 20-30 record
-synthetic dataset and a single-user prototype; it will not scale to real
-usage (multiple users, hundreds/thousands of transactions, concurrent
-writes, real semantic search quality).
+**PostgreSQL is the system of record.** `agent.py` has no in-memory data
+layer - `expenses` is a real table with real schema, constraints, and
+`query_expenses`/`find_recurring_charges` run actual SQL (filtering,
+`GROUP BY`, aggregates) rather than looping over a Python list. See
+README.md's "Database (PostgreSQL + pgvector)" for setup.
 
-**Planned: PostgreSQL + either pgvector or Elasticsearch.**
+**Semantic search: pgvector, fused with Postgres full-text search** -
+replacing the earlier `minsearch` (in-memory TF-IDF) index.
+`search_expenses` embeds the query (`text-embedding-3-small`) and ranks
+candidates two-tier: rows matching a literal query term (via Postgres
+full-text search) are ranked first as a group, ordered within that group by
+pgvector cosine distance; any remaining slots are filled by pure cosine
+distance. Pure vector similarity alone was tried first and ranked this
+dataset's two biggest transactions (a flight, a washing machine) too low
+for a "why was spending high" question - their wording reads as ordinary
+purchases, not "expensive". The full-text tier fixes that by catching
+literal terms (like the asked-about month) that a dense embedding doesn't
+weight the same way a keyword search does.
 
-- **PostgreSQL** becomes the system of record for structured transaction
-  data - the equivalent of today's `expenses.json`, but with real schema,
-  constraints, concurrent writes, and the ability to do `query_expenses`-
-  style aggregation with actual SQL instead of looping over a Python list.
-- For the semantic-search side (what `search_expenses` does today via
-  `minsearch`), there are two reasonable paths, and the two are not
-  mutually exclusive:
-  - **pgvector** (a Postgres extension): store embeddings as a column
-    alongside the structured row, query with one engine, one connection,
-    one transaction boundary. Simplest operationally - no second system to
-    run.
-  - **Elasticsearch**: a dedicated search/vector engine, better suited if
-    retrieval needs grow beyond simple vector similarity (full-text search,
-    filtering, aggregations, relevance tuning at scale).
-  - **How they'd work together**: Postgres stays the source of truth for
-    every transaction (id, date, merchant, category, total, etc.).
-    Elasticsearch holds a *search-optimized copy* of the text fields
-    (merchant/category/description, and eventually raw receipt/document
-    text) plus their embeddings, indexed by the same transaction `id`.
-    `search_expenses` would query Elasticsearch to get back ranked
-    candidate `id`s, then (if needed) join back to Postgres for the
-    authoritative structured fields. Writes go to Postgres first (the
-    `write_expense_record` flow), then the corresponding document is
-    indexed/updated in Elasticsearch - the same "database + search index"
-    split used in most production RAG systems, rather than asking one
-    database to do both jobs well.
+Elasticsearch (the other option originally considered alongside pgvector)
+wasn't needed - one engine, one connection, one transaction boundary
+covers this project's actual scale.
 
-Neither is implemented yet - this is a documented direction, not current
-behavior.
+## UI layer
 
-## UI layer - current state vs. planned
+**Two interfaces, sharing one API-equivalent surface:**
 
-**Current state:** `app.py`, a minimal Streamlit chat interface - type a
-question, see the answer, expand a panel to see which tools were called.
-Built to be just enough to interact with the agent and collect real usage
-data (see `SESSION_LOG.md`), not a production interface.
+- **Streamlit** (`app.py` + `pages/Dashboard.py`) - the original prototype,
+  kept for quick local testing. Calls `agent.py`'s functions directly, in
+  the same process.
+- **React + FastAPI** (`frontend/` + `api.py`) - the planned production
+  path. `api.py` wraps `agent.py`'s logic behind `POST /chat` and
+  `GET /dashboard`; `frontend/` (Vite + React) consumes that API with a
+  Chat view and a Dashboard view (`recharts`). Neither interface calls the
+  other - both call the same underlying `agent.py` functions, directly or
+  through the API, so they can't drift apart.
 
-**Planned:** a React frontend. Streamlit is fast to build with but not
-meant for a real product UI (styling, componentization, and multi-view
-layouts - chat plus a future dashboard - get awkward fast in Streamlit).
-React would sit in front of a proper API layer (not yet built either) that
-wraps `agent.py`'s logic, rather than calling the agent functions directly
-the way `app.py` does today.
-
-## Summary: what's real today vs. what's planned
+## Summary: what's built
 
 | | Collection | Analysis | Dashboarding |
 |---|---|---|---|
-| Logic | ✅ built (3 tools) | ✅ built (3 tools) | ❌ not started |
-| Data store | ❌ flat JSON file, not Postgres | ❌ flat JSON file, not Postgres | ❌ not started |
-| Search | ❌ `minsearch` (TF-IDF), not pgvector/Elasticsearch | ❌ `minsearch` (TF-IDF), not pgvector/Elasticsearch | n/a |
-| UI | ✅ via Streamlit chat (`app.py`) | ✅ via Streamlit chat (`app.py`) | ❌ not started |
+| Logic | ✅ interactive (agent) + batch (`ingest.py`) | ✅ built (3 tools) | ✅ built (first cut) |
+| Data store | ✅ PostgreSQL (`expenses`, `staged_files`) | ✅ PostgreSQL | ✅ same tables |
+| Search | ✅ pgvector + full-text (hybrid) | ✅ pgvector + full-text (hybrid) | n/a |
+| UI | ✅ Streamlit chat + React chat (`api.py`) | ✅ Streamlit chat + React chat | ✅ Streamlit + React dashboard pages |
 | Monitoring | ✅ Logfire | ✅ Logfire | n/a |
+
+Still open: a long-running file watcher for `data/stage/` (today,
+`ingest.py` is an on-demand pass, not a watcher); budget comparisons and
+anomaly flags beyond "this merchant recurs" on the dashboard.

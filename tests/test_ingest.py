@@ -1,0 +1,127 @@
+"""
+Tests ingest.py's own orchestration (staging bookkeeping, dedup, writing) -
+not receipt_extraction.py's vision accuracy, which already has its own
+live test. extract_and_validate_receipt is stubbed here for determinism,
+the same split test_receipt_extraction.py uses between its deterministic
+reconcile_totals tests and its one live end-to-end test.
+
+Runs against the real expense_agent database (nothing mocked at the DB
+layer) - each test uses a unique merchant/file name and the cleanup_staged
+fixture deletes everything it created afterward.
+"""
+
+import uuid
+
+import pytest
+
+import ingest
+from agent import db_connection, write_expense_record
+
+
+@pytest.fixture
+def cleanup_staged():
+    file_names = []
+    yield file_names
+    with db_connection.cursor() as cur:
+        for file_name in file_names:
+            cur.execute(
+                "DELETE FROM staged_files WHERE file_name = %s RETURNING expense_id",
+                (file_name,),
+            )
+            for (expense_id,) in cur.fetchall():
+                if expense_id:
+                    cur.execute("DELETE FROM expenses WHERE id = %s", (expense_id,))
+
+
+def _fake_extraction(merchant, txn_date, total, needs_human_review=False):
+    return {
+        "merchant": merchant,
+        "date": txn_date,
+        "line_items": [{"description": "Item", "amount": total}],
+        "subtotal": None,
+        "tax": None,
+        "discount": None,
+        "grand_total": total,
+        "category_guess": "groceries",
+        "validation": {"reconciles": not needs_human_review},
+        "needs_human_review": needs_human_review,
+        "attempts": [],
+    }
+
+
+def test_pending_file_is_processed_once_and_not_reprocessed(tmp_path, monkeypatch, cleanup_staged):
+    file_name = f"test-receipt-{uuid.uuid4().hex[:8]}.png"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text("fake image bytes")
+
+    merchant = f"Test Merchant {uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(
+        ingest, "extract_and_validate_receipt",
+        lambda p: _fake_extraction(merchant, "2026-11-01", 20.0),
+    )
+
+    ingest.process_receipt(path)
+    ingest.process_receipt(path)  # second call on the same file must be a no-op
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT count(*) FROM staged_files WHERE file_name = %s", (file_name,))
+        assert cur.fetchone()[0] == 1
+
+        cur.execute("SELECT count(*) FROM expenses WHERE merchant = %s", (merchant,))
+        assert cur.fetchone()[0] == 1
+
+
+def test_duplicate_receipt_is_marked_duplicate_not_reinserted(tmp_path, monkeypatch, cleanup_staged):
+    merchant = f"Test Merchant {uuid.uuid4().hex[:8]}"
+    existing_id = f"test-{uuid.uuid4().hex[:8]}"
+    write_expense_record(existing_id, "2026-11-02", merchant, "groceries", "pre-existing", 42.5)
+
+    file_name = f"test-receipt-{uuid.uuid4().hex[:8]}.png"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text("fake image bytes")
+
+    monkeypatch.setattr(
+        ingest, "extract_and_validate_receipt",
+        lambda p: _fake_extraction(merchant, "2026-11-02", 42.5),
+    )
+
+    ingest.process_receipt(path)
+
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "SELECT result, expense_id FROM staged_files WHERE file_name = %s", (file_name,)
+        )
+        result, expense_id = cur.fetchone()
+        assert result == "duplicate"
+        assert expense_id == existing_id
+
+        cur.execute("SELECT count(*) FROM expenses WHERE merchant = %s", (merchant,))
+        assert cur.fetchone()[0] == 1  # only the pre-existing record, no new insert
+
+
+def test_non_reconciling_receipt_is_marked_needs_human_review(tmp_path, monkeypatch, cleanup_staged):
+    merchant = f"Test Merchant {uuid.uuid4().hex[:8]}"
+    file_name = f"test-receipt-{uuid.uuid4().hex[:8]}.png"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text("fake image bytes")
+
+    monkeypatch.setattr(
+        ingest, "extract_and_validate_receipt",
+        lambda p: _fake_extraction(merchant, "2026-11-03", 99.0, needs_human_review=True),
+    )
+
+    ingest.process_receipt(path)
+
+    with db_connection.cursor() as cur:
+        cur.execute(
+            "SELECT result, expense_id FROM staged_files WHERE file_name = %s", (file_name,)
+        )
+        result, expense_id = cur.fetchone()
+        assert result == "needs_human_review"
+        assert expense_id is None
+
+        cur.execute("SELECT count(*) FROM expenses WHERE merchant = %s", (merchant,))
+        assert cur.fetchone()[0] == 0  # nothing written for a flagged receipt

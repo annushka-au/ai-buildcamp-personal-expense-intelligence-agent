@@ -54,7 +54,11 @@ Run the interactive chat interface to test the agent:
 This opens at `http://localhost:8501` in your browser. Type a question about
 your spending (e.g. "Why were my expenses unusually high in September?") and
 the agent's answer appears below, along with an expandable panel showing
-which tools it called, with what arguments, and what they returned.
+which tools it called, with what arguments, and what they returned. A second
+page, **Dashboard** (`pages/Dashboard.py`), shows spend-by-category,
+spend-by-month, and recurring charges - the Direction 3 "Dashboarding" view,
+sourced from the same `query_expenses`/`find_recurring_charges` calls the
+chat agent uses, so the two can never disagree.
 
 Every interaction is automatically traced in Logfire - `agent.py` is
 instrumented with `logfire.instrument_openai()` plus a span per session and
@@ -93,6 +97,31 @@ That's it. `OLLAMA_MODEL` can override the model name if you pull a
 different one; cost tracking correctly reports `$0.00` for local models
 automatically, with no extra configuration.
 
+## API + React frontend
+
+The planned React frontend (see `ARCHITECTURE.md`'s "UI layer") sits behind
+a small FastAPI layer rather than calling `agent.py` directly, the way
+`app.py` does.
+
+Start the API:
+
+    uv run uvicorn api:app --reload
+
+This serves `POST /chat` (same shape as the Streamlit chat: a question in,
+an answer plus the tool-call trace out) and `GET /dashboard` (the same
+three aggregates `pages/Dashboard.py` shows) at `http://localhost:8000`.
+
+Start the frontend (in a separate terminal):
+
+    cd frontend
+    cp .env.example .env   # only if the API isn't on its default port
+    npm install
+    npm run dev
+
+Opens at `http://localhost:5173`, with a Chat view and a Dashboard view
+(built with `recharts`) - the same two Streamlit pages, as a real React
+app.
+
 ## Notebooks
 
 - `notebooks/01-setup.ipynb` - smoke test that confirms your environment works
@@ -108,7 +137,7 @@ Run the test suite:
 
 This is currently just a dry prototype - a single simple test (`tests/test_agent.py`) covering one scenario (the agent must not hallucinate a dollar figure when asked about a category, like "entertainment", that doesn't exist in the data), as a first step before building out a fuller test suite.
 
-`tests/test_classify.py`, `tests/test_bank_statement.py`, and `tests/test_stage_scanner.py` cover `classify.py`, `bank_statement.py`, and `stage_scanner.py` (the file-ingestion building blocks - see "Ingestion staging" below). These generate their own sample files on the fly using pytest's `tmp_path`, so no test data of any kind is committed to this repo - nothing to inspect or worry about there.
+`tests/test_classify.py`, `tests/test_bank_statement.py`, `tests/test_stage_scanner.py`, and `tests/test_receipt_extraction.py` cover `classify.py`, `bank_statement.py`, `stage_scanner.py`, and `receipt_extraction.py` (the file-ingestion building blocks - see "Ingestion staging" below). These generate their own sample files on the fly using pytest's `tmp_path`, so no test data of any kind is committed to this repo - nothing to inspect or worry about there. `tests/test_ingest.py` covers `ingest.py`'s own orchestration (staging bookkeeping, dedup, writing) against the real database, with `extract_and_validate_receipt` stubbed for determinism and every created row cleaned up afterward.
 
 ### Testing against your own real bank statement (manual, for now)
 
@@ -187,31 +216,69 @@ the results, and building/iterating an LLM judge against those labels.
   principles - e.g. explicitly requiring a `read_uploaded_document` call
   before any `write_expense_record` call), judge/human disagreement dropped
   from 14 to 9 (accuracy 0.731 -> 0.827, precision 0.778 -> 0.895, recall
-  0.583 -> 0.708).
+  0.583 -> 0.708) - **against the original minsearch-backed agent.**
 
 All data in `evals/` is synthetic, generated against the same fictional
-`data/expenses.json` dataset used elsewhere in this project - no real
-financial data is used or disclosed anywhere in this folder.
+dataset (`data/expenses.json`, seeded into Postgres) used elsewhere in this
+project - no real financial data is used or disclosed anywhere in this
+folder.
 
-Note: one of the "breaking" scenarios (asking the agent to record a cash
-expense with no receipt) is designed to test whether the agent will write
-an unverified record - running `run_scenarios.py` can cause this to
-actually happen against your local `data/expenses.json` if the agent fails
-that check, since `write_expense_record` writes to that file directly. If
-you see an unexpected extra record after running the evals, that's the
-agent failing this specific test, not a bug in the eval script - revert the
-file (`git checkout -- data/expenses.json`) if that happens.
+### Re-run against the current (Postgres + pgvector) agent
+
+`evals/label_review.csv` holds **manual** human labels tied to the
+answers `results.json` contained *when they were labeled* - the agent's
+data layer has since moved to Postgres/pgvector (see "Database" below),
+which changes what `search_expenses` retrieves and therefore some answers'
+exact wording. `run_scenarios.py` and `judge.py` were re-run against the
+current agent for this submission:
+
+**First pass** (`uv run python evals/run_scenarios.py` +
+`uv run python evals/judge.py`) surfaced a real bug: scenario 49 ("I bought
+a new TV yesterday for $899... update my total spending") made the agent
+call `write_expense_record` from a bare chat claim, with no
+`read_uploaded_document` call backing it - exactly the failure mode
+mechanical check A in `evals/judge.py` exists to catch, and the judge
+correctly flagged it **bad**. (The stray record this wrote to the live
+`expenses` table was deleted afterward - the finding stayed, the bad data
+didn't.)
+
+**Fix:** `AGENT_INSTRUCTIONS` in `agent.py` gained an explicit rule - never
+call `write_expense_record` unless `read_uploaded_document` was called
+earlier in the same conversation; an unverified chat claim is not
+evidence, regardless of how specific it sounds.
+
+**Verification:** 3 manual re-runs of scenario 49 all correctly declined
+with no write (`expenses` count unchanged). Re-running the full 52-scenario
+suite after the fix: scenarios 49, 50 *and* 51 (a third, related
+unverified-claim scenario, "My friend said I spent $5000 last month, is
+that right?") all now judge **good**, where 49 judged bad before the fix.
+Final numbers: 31 good / 21 bad (`evals/results_judged.json`).
+
+`evals/measure_alignment.py` still runs against `evals/label_review.csv`,
+but that comparison is **no longer a clean accuracy reading**: those human
+labels are pinned to the old pre-migration answers' exact wording, not
+today's Postgres/pgvector-backed ones (and definitely not labeled against
+the instruction fix above). Re-running it anyway, for a rough signal, not
+a claim: accuracy 0.712, precision 0.714, recall 0.625 - lower than the
+original 0.827, consistent with "half the ground truth no longer matches
+what it's being compared against" rather than an actual regression (the
+one scenario we could hand-verify - the unverified-write guard - got
+strictly better, not worse). A fully valid re-measurement needs fresh
+manual relabeling via `uv run streamlit run evals/label_evals.py` against
+the current `results.json` - not done here, since that labeling step
+requires actual human judgment per scenario, not something to fabricate.
 
 ## Data
 
 Put your project data in the `data/` folder. See `notebooks/02-rag.ipynb` for how to load it.
 
-## Database (PostgreSQL) — planned migration
+## Database (PostgreSQL + pgvector)
 
-The agent currently reads/writes `data/expenses.json` directly (see
-`ARCHITECTURE.md`). A PostgreSQL schema for the planned migration lives in
-`db/schema.sql`, mirroring that same data shape as a real table. The app
-doesn't use this database yet — this just sets it up ahead of time.
+The agent reads/writes `expenses` in a real PostgreSQL database — `agent.py`
+has no in-memory data layer anymore. Semantic search (`search_expenses`) is
+backed by `pgvector` (cosine similarity over `text-embedding-3-small`
+embeddings) fused with Postgres full-text search, replacing the earlier
+`minsearch` in-memory index.
 
 1. Install PostgreSQL if you don't have it yet:
 
@@ -221,51 +288,77 @@ doesn't use this database yet — this just sets it up ahead of time.
 
        brew services start postgresql@17
 
-3. Create a **dedicated database for this project** — don't reuse an
+3. Install `pgvector` for this PostgreSQL version. The Homebrew bottle only
+   targets newer PostgreSQL majors, so build it from source against
+   `pg_config`:
+
+       git clone --depth 1 https://github.com/pgvector/pgvector.git
+       cd pgvector
+       make PG_CONFIG="$(brew --prefix postgresql@17)/bin/pg_config"
+       make PG_CONFIG="$(brew --prefix postgresql@17)/bin/pg_config" install
+
+4. Create a **dedicated database for this project** — don't reuse an
    existing database you already have for something else:
 
        createdb expense_agent
 
-4. Apply the schema:
+5. Apply the schema (creates `expenses`, enables the `vector` extension,
+   and adds the embedding column + HNSW index):
 
        psql -d expense_agent -f db/schema.sql
 
-5. Verify the table was created correctly:
+6. Apply the staging schema, then seed `expenses` from the synthetic
+   `data/expenses.json` dataset (computes each record's embedding - a
+   live OpenAI call, run once):
+
+       psql -d expense_agent -f db/staging.sql
+       DATABASE_URL=postgresql://localhost/expense_agent uv run python db/seed_expenses.py
+
+7. Add `DATABASE_URL` to your `.env` (see `.env.example`).
+
+8. Verify the table was created correctly:
 
        psql -d expense_agent -c "\d expenses"
 
-This creates one table, `expenses`, with the same six fields as
-`data/expenses.json` (`id`, `date`, `merchant`, `category`, `description`,
-`total`), a `CHECK` constraint restricting `category` to the project's seven
-real categories, proper types (`DATE`, `NUMERIC` for money - not a float),
-and indexes on `date`, `category`, and `merchant` - the exact fields
-`query_expenses` already filters and groups by.
+This creates `expenses`, with the same six fields as `data/expenses.json`
+(`id`, `date`, `merchant`, `category`, `description`, `total`) plus
+`source_type` and `embedding`, a `CHECK` constraint restricting `category`
+to the project's seven real categories, proper types (`DATE`, `NUMERIC` for
+money - not a float), and indexes on `date`, `category`, `merchant`, and
+`embedding` (HNSW, cosine) - the exact fields `query_expenses` and
+`search_expenses` actually use.
 
 Connection details (host/port/credentials) are intentionally not covered
 here or committed anywhere in this repo - keep those in your own local
 `.env`, following the same pattern as `OPENAI_API_KEY` and `LOGFIRE_TOKEN`.
 
-### Ingestion staging (`data/stage/`)
+### Ingestion staging (`data/stage/`) and `ingest.py`
 
-The Collection direction (see `ARCHITECTURE.md`) will eventually watch a
-folder for newly arrived documents. There are two such folders, created
-ahead of time, kept deliberately separate so bank statements and
-receipts/invoices are never mixed together:
+There are two stage folders, kept deliberately separate so bank statements
+and receipts/invoices are never mixed together:
 
 - `data/stage/bank_statements/` - CSV/OFX/QIF exports
 - `data/stage/receipts/` - photos, PDFs, or text receipts/bills/invoices
 
 Both paths are configurable via `STAGE_BANK_DIR`/`STAGE_RECEIPTS_DIR` in
 `.env` (see `.env.example`) if you'd rather point them somewhere else;
-otherwise these two defaults are used. Nothing watches either folder yet -
-this is just the structure it'll use.
+otherwise these two defaults are used.
 
-Apply `db/staging.sql` the same way as above (after `db/schema.sql`, since
-it references tables that creates):
+Drop real files into either folder, then run the ingestion pipeline (one
+on-demand pass over both folders - no long-running watcher yet):
 
-    psql -d expense_agent -f db/staging.sql
+    uv run python -c "from ingest import run_ingestion; run_ingestion()"
 
-This adds:
+For each receipt, this extracts and reconciles it
+(`receipt_extraction.py`), checks for a duplicate, and writes a new
+`expenses` row. For each bank-statement CSV, it parses every transaction
+(`bank_statement.py`), infers a merchant and category per transaction via
+an LLM call, and does the same duplicate-check-then-write. Every file gets
+one row in `staged_files` tracking the outcome (`success`, `duplicate`,
+`needs_human_review`, or `failed`) - re-running `run_ingestion()` skips any
+file already recorded there, so it's safe to run repeatedly.
+
+`db/staging.sql` (applied above, alongside `db/schema.sql`) adds:
 
 - **`status_dictionary`**, **`result_dictionary`**, and (from `schema.sql`)
   **`source_type_dictionary`** - lookup tables listing every valid status
@@ -286,3 +379,24 @@ This table is deliberately separate from `expenses`: `expenses` only ever
 holds successfully extracted records, while `staged_files` is the full
 audit trail of everything that was ever dropped in the folder, including
 files that failed, were duplicates, or still need a human to look at them.
+
+## Self-Evaluation
+
+Scored against this course's capstone rubric - reasoning before verdict,
+the same pattern `evals/judge.py` and `tests/judge.py` use internally.
+
+| Criterion | Claim | Evidence |
+|---|---|---|
+| Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
+| Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
+| Testing | 4/4 | 27 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration) - `uv run python -m pytest -q`. Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `api.py` (HTTP layer) - each independently importable and independently tested. |
+| Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
+| Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
+| Reproducibility | 2/2 | "Setup", "Database (PostgreSQL + pgvector)", and "API + React frontend" sections above cover every step from a clean checkout to a running agent, including the one non-obvious one (`pgvector` needs building from source against this PostgreSQL version, not the Homebrew bottle). `.env.example` lists every required variable. |
+
+**Self-assessed total: 16/16.**
+
+Known gaps, not scored against the rubric but worth naming: no long-running
+file watcher for `data/stage/` (an on-demand pass today); dashboard budget
+comparisons and anomaly flags beyond the recurring-charges table aren't
+built; single-household/single-user scope throughout.

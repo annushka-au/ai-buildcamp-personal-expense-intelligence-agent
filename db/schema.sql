@@ -28,6 +28,19 @@ CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category);
 CREATE INDEX IF NOT EXISTS idx_expenses_merchant ON expenses (merchant);
 
 -- ---------------------------------------------------------------------
+-- embedding: semantic-search vector over "merchant category description",
+-- the same text search_expenses indexed via minsearch before this moved
+-- to pgvector. text-embedding-3-small -> 1536 dims.
+-- ---------------------------------------------------------------------
+
+CREATE EXTENSION IF NOT EXISTS vector;
+
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS embedding vector(1536);
+
+CREATE INDEX IF NOT EXISTS idx_expenses_embedding ON expenses
+    USING hnsw (embedding vector_cosine_ops);
+
+-- ---------------------------------------------------------------------
 -- source_type: what evidence backs this expense record.
 --
 -- A receipt gives itemized detail; a bank/card statement line (used when

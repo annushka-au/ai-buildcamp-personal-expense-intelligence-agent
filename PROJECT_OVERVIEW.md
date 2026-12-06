@@ -11,10 +11,11 @@ language instead of maintaining a spreadsheet.
 
 The project is organized around three distinct directions: **collecting**
 data from documents, **analysing** that data through natural-language
-conversation, and **dashboarding** it visually. The first two are built and
-working today, powered by a tool-using AI agent and a retrieval-augmented
-question-answering flow. The third — a visual dashboard — is a planned
-future direction and has not yet been started.
+conversation, and **dashboarding** it visually. All three are now built,
+powered by a tool-using AI agent, a retrieval-augmented question-answering
+flow backed by a real PostgreSQL + pgvector database, and a dashboard view
+available in both the original Streamlit prototype and a newer React
+frontend behind a FastAPI layer.
 
 This document describes the aim of the project, how each of the three
 directions works, where the system's AI techniques (retrieval-augmented
@@ -55,13 +56,14 @@ grounded in the household's real transactions, never guessing.
 
 # 3. The Three Directions
 
-The project is organized around three flows. Today, the first two are
-implemented, sharing one agent process. The third is a documented future
-direction, not yet started.
+The project is organized around three flows. The first two share one agent
+process; the third reads from the same data through a separate dashboard
+view. All three are built.
 
-**Direction 1 — Collection.** A user uploads a receipt, bill, or invoice.
-The system reads it, extracts the key fields, checks it isn't a duplicate,
-and stores it as a structured record.
+**Direction 1 — Collection.** A user uploads a receipt, bill, or invoice
+through the chat agent, or drops a file into a stage folder for `ingest.py`
+to process in batch. The system reads it, extracts the key fields, checks
+it isn't a duplicate, and stores it as a structured record.
 
 **Direction 2 — Analysis.** A user asks a question in natural language. The
 system decides which underlying tool best answers it — a semantic search
@@ -69,10 +71,12 @@ over transaction text, an exact calculation, or a pattern-detection pass
 over recurring charges — and answers grounded in the real data it retrieves.
 
 **Direction 3 — Dashboarding.** A visual, always-available view of the same
-underlying spending data: trends by category and month, budget comparisons,
-anomaly flags. This complements the conversational interface rather than
+underlying spending data: trends by category and month, and a recurring-
+charges table (budget comparisons and anomaly flags beyond that aren't
+built yet). This complements the conversational interface rather than
 replacing it — chat answers a specific question, a dashboard shows the
-overall shape of spending at a glance. **Not yet built.**
+overall shape of spending at a glance. Available both as a Streamlit page
+and a React view, both sourced from the same underlying query functions.
 
 ## 3.1 Direction 1: Collection, in detail
 
@@ -113,12 +117,14 @@ the agent chooses between three ways of answering it:
 
 ## 3.3 Direction 3: Dashboarding, in detail
 
-Not yet scoped or started. The intended purpose is a visual complement to
-the chat interface: spending broken down by category and month at a glance,
-trend lines over time, budget-versus-actual comparisons, and anomaly
-highlights — all drawing on the same underlying data the conversational
-agent already reasons over, so the two views never disagree with each
-other.
+A visual complement to the chat interface: spending broken down by category
+and by month, and a recurring-charges table — all drawing on the same
+underlying `query_expenses`/`find_recurring_charges` calls the
+conversational agent already uses, so the two views never disagree with
+each other. Built twice: `pages/Dashboard.py` (Streamlit) and the React
+frontend's Dashboard view (via `GET /dashboard` in `api.py`). Budget-versus-
+actual comparisons and anomaly highlights beyond the recurring-charges
+table aren't built yet.
 
 ---
 
@@ -133,58 +139,44 @@ other.
 
 ---
 
-# 5. Current State vs. Planned Architecture
+# 5. Architecture
 
 ## 5.1 Data Layer
 
-**Current state.** There is, today, no real database. All transaction
-records live in a single flat data file, loaded entirely into memory and
-indexed for search at startup. This is adequate for a small synthetic
-dataset and a single-user prototype, but it will not scale: it has no real
-schema or constraints, no safe concurrent writes, and a search quality
-ceiling well below a proper retrieval system.
+**PostgreSQL is the system of record** for structured transaction data —
+replacing the earlier flat JSON file. Real schema, constraints, and
+`query_expenses`/`find_recurring_charges` run true SQL aggregation instead
+of looping over records in application code. `ingest.py`'s `staged_files`
+table tracks every file that's ever landed in a stage folder, independent
+of `expenses`.
 
-**Planned.** The data layer is intended to move to **PostgreSQL** as the
-system of record for structured transaction data — replacing today's flat
-file with real schema, constraints, and the ability to run true SQL
-aggregation instead of looping over records in application code.
-
-For the semantic-search side of the system, two complementary paths are
-under consideration, and they are not mutually exclusive:
-
-- **pgvector**, a PostgreSQL extension that stores vector embeddings
-  directly alongside the structured row they describe. This keeps the
-  entire system on one engine, with one connection and one transactional
-  boundary — operationally the simplest path.
-- **Elasticsearch**, a dedicated search and vector engine, better suited if
-  retrieval needs grow beyond simple similarity search — richer full-text
-  search, filtering, and relevance tuning at scale.
-
-**How PostgreSQL and Elasticsearch would work together**, if both are
-used: PostgreSQL remains the single source of truth for every transaction —
-its identifier, date, merchant, category, amount, and so on. Elasticsearch
-holds a search-optimized *copy* of the text fields (and, eventually, raw
-receipt text) plus their embeddings, indexed by that same transaction
-identifier. The semantic-search tool would query Elasticsearch first to get
-back a ranked list of candidate transaction identifiers, then join back to
-PostgreSQL for the authoritative structured fields behind each one. New
-writes flow to PostgreSQL first, and the corresponding search document is
-then indexed or updated in Elasticsearch — the same "database plus search
-index" split used in most production retrieval systems, rather than asking
-a single database to serve both roles well.
+**Semantic search: pgvector, fused with Postgres full-text search.**
+pgvector (a PostgreSQL extension storing vector embeddings alongside the
+structured row - one engine, one connection, one transactional boundary)
+was chosen over the Elasticsearch alternative considered earlier, since
+this project's scale doesn't need a dedicated search engine. In practice,
+pgvector cosine similarity alone wasn't sufficient: it ranked this
+dataset's two biggest transactions (a flight, a washing machine) too low
+for a "why was spending high" question, since their wording reads as
+ordinary purchases rather than "expensive". `search_expenses` now ranks
+two-tier — rows matching a literal query term via Postgres full-text
+search first, ordered within that group by cosine distance, with pure
+cosine distance filling any remaining slots — so a query that shares no
+wording with any record still gets a genuinely semantic result.
 
 ## 5.2 Interface Layer
 
-**Current state.** A minimal chat interface, built specifically to be just
-enough to interact with the agent and start collecting real usage data for
-evaluation — not intended as a production interface.
+**Two interfaces, both calling the same `agent.py` functions:**
 
-**Planned.** A **React** front end, sitting in front of a proper API layer
-rather than calling the agent's internal functions directly. A dedicated
-frontend framework is needed to support real styling, reusable components,
-and multiple coordinated views — in particular, a chat view and the future
-dashboard (Direction 3) living side by side, which becomes awkward in a
-rapid-prototyping tool once a project outgrows the prototype stage.
+- **Streamlit** (`app.py` + `pages/Dashboard.py`) — the original prototype,
+  kept for quick local testing. Calls the agent's functions directly, in
+  the same process.
+- **React + FastAPI** (`frontend/` + `api.py`) — the production path.
+  `api.py` wraps the agent's logic behind `POST /chat` and
+  `GET /dashboard`; the React frontend (Vite, `recharts` for charts)
+  consumes that API with a Chat view and a Dashboard view living side by
+  side — the multi-view layout that motivated moving off Streamlit in the
+  first place.
 
 ---
 
@@ -192,20 +184,17 @@ rapid-prototyping tool once a project outgrows the prototype stage.
 
 | Direction | Core logic | Data store | Search backend | Interface | Monitoring |
 |---|---|---|---|---|---|
-| 1. Collection | Built | Flat file (planned: PostgreSQL) | — | Chat prototype (planned: React) | Built |
-| 2. Analysis | Built | Flat file (planned: PostgreSQL) | In-memory keyword index (planned: pgvector / Elasticsearch) | Chat prototype (planned: React) | Built |
-| 3. Dashboarding | Not started | — | — | Not started | — |
+| 1. Collection | Built (interactive + `ingest.py` batch) | PostgreSQL | — | Streamlit + React | Built |
+| 2. Analysis | Built | PostgreSQL | pgvector + full-text (hybrid) | Streamlit + React | Built |
+| 3. Dashboarding | Built (first cut) | Same PostgreSQL tables | — | Streamlit + React | — |
 
 ---
 
-# 7. Roadmap at a Glance
+# 7. What's Still Open
 
-1. **Today**: both agent flows working end to end against a small synthetic
-   dataset, fully instrumented, with a minimal chat interface for testing
-   and real-usage data collection.
-2. **Next**: migrate the data layer to PostgreSQL; introduce semantic
-   search via pgvector or Elasticsearch in place of the in-memory index.
-3. **Then**: build the dashboard direction, surfacing the same underlying
-   data visually.
-4. **Then**: replace the prototype chat interface with a React front end
-   serving both the chat and dashboard views through a proper API layer.
+- A long-running file watcher for `data/stage/` — `ingest.py` today is an
+  on-demand pass (`run_ingestion()`), not a background watcher.
+- Budget-versus-actual comparisons and anomaly flags on the dashboard,
+  beyond the recurring-charges table.
+- Multi-user support — the data layer and agent are still single-household,
+  matching the original synthetic dataset's scope.

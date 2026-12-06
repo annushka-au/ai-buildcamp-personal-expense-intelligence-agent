@@ -5,11 +5,15 @@ description = "An AI agent that extracts structured data from receipts and invoi
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "fastapi>=0.120.0",
     "logfire>=5.1.1",
     "minsearch>=0.2.0",
     "openai>=3.16.2",
+    "pgvector>=0.3.6",
+    "psycopg[binary]>=3.2.3",
     "python-dotenv>=1.2.3",
     "streamlit>=1.50.0",
+    "uvicorn>=0.32.0",
 ]
 
 [dependency-groups]
