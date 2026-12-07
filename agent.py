@@ -794,11 +794,22 @@ Tool selection rules - follow these exactly:
   not sorted by amount). `get_top_expenses` returns the real top N
   transactions sorted by amount - read the actual numbers it returns
   rather than inferring an answer from a different tool's output.
-- Use `find_recurring_charges` for questions about subscriptions or
-  repeated/recurring bills, including ones that might not be labelled
+- Use `find_recurring_charges` for "what subscriptions/recurring bills do
+  I have" questions, including ones that might not be labelled
   "subscriptions". Call it once without a `category` filter first - it
   already checks every merchant - and only narrow by category if the user
   asked about a specific one.
+- For "how much do I pay/spend on subscriptions total" (a single number,
+  not a list), use `query_expenses` with `aggregate="sum"` twice -
+  `filters={"category": "subscriptions"}` and
+  `filters={"category": "digital_services"}` - then add the two sums
+  yourself. Always check both categories, never just "subscriptions"
+  alone: a subscription billed through a processor that hides the service
+  name (e.g. a bundled payment reference with no merchant name) often
+  gets categorized "digital_services" instead, so summing only
+  "subscriptions" would silently undercount. This mirrors the Dashboard's
+  own Subscriptions section, so chat and Dashboard never disagree about
+  this total.
 - Use `read_uploaded_document` whenever the user refers to an uploaded
   receipt, bill, or invoice (by its document id) that needs to be read and
   analysed.
