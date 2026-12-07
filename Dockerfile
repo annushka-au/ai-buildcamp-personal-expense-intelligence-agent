@@ -10,7 +10,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY agent.py api.py app.py bank_statement.py dashboard_style.py \
      embeddings.py guardrails.py ingest.py notifications.py \
-     stage_scanner.py ./
+     stage_scanner.py watch_ingestion.py ./
 COPY pages/ ./pages/
 COPY views/ ./views/
 COPY assets/ ./assets/

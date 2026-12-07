@@ -14,7 +14,8 @@ already processed), so calling it repeatedly costs nothing extra beyond
 the scan itself when there's nothing new.
 
 Usage:
-    uv run python watch_ingestion.py household-1
+    uv run python watch_ingestion.py                # watches the first household
+    uv run python watch_ingestion.py household-1     # or a specific one
 Stop with Ctrl+C.
 """
 
@@ -27,6 +28,7 @@ from dotenv import load_dotenv
 
 load_dotenv(override=True)
 
+from agent import list_households
 from ingest import run_ingestion
 
 WATCH_INTERVAL_SECONDS = int(os.getenv("WATCH_INTERVAL_SECONDS", "10"))
@@ -46,9 +48,14 @@ def watch(household_id):
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    if len(sys.argv) != 2:
-        sys.exit("Usage: python watch_ingestion.py <household_id>")
+    if len(sys.argv) > 2:
+        sys.exit("Usage: python watch_ingestion.py [household_id]")
+    # No argument - defaults to the first household, same single-household
+    # deployment pattern app.py itself uses (list_households()[0]) - so
+    # this can run unattended (a Docker service, a Makefile target) without
+    # a hardcoded id baked into the command.
+    household_id = sys.argv[1] if len(sys.argv) == 2 else list_households()[0]["id"]
     try:
-        watch(sys.argv[1])
+        watch(household_id)
     except KeyboardInterrupt:
         logger.info("Stopped.")

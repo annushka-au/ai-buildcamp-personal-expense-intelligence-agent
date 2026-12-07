@@ -403,8 +403,8 @@ browser).
 ## Docker
 
 The whole stack (Postgres+pgvector, the API, the Streamlit app, the React
-frontend, a local SMTP catcher) runs via `docker-compose.yml` - no local
-PostgreSQL/pgvector build required.
+frontend, the automatic ingestion watcher, a local SMTP catcher) runs via
+`docker-compose.yml` - no local PostgreSQL/pgvector build required.
 
 1. Copy `.env` as usual (`cp .env.example .env`, fill in your API keys) -
    `docker-compose.yml` reads it via `env_file`.
@@ -415,12 +415,27 @@ PostgreSQL/pgvector build required.
    This brings up `db` (official `pgvector/pgvector:pg17` image, pgvector
    preinstalled - auto-applies `db/schema.sql` then `db/staging.sql` on
    first start via Postgres's own `docker-entrypoint-initdb.d`
-   mechanism), `api` (`:8000`), `app` (Streamlit, `:8501`), `frontend`
-   (React, `:5173`), and `mailpit` (`:8025`) together - verified live:
-   all five containers reach `Running`/`Healthy` with no errors in any
-   service's logs, and `curl localhost:8000/dashboard?household_id=...`
+   mechanism), `api` (`:18000`), `app` (Streamlit, `:18501`), `frontend`
+   (React, `:15173`), `watcher` (`watch_ingestion.py` - polls
+   `data/stage/bank_statements/` automatically, same as locally, no
+   manual step), and `mailpit` (`:18025`) together - verified live: all
+   six containers reach `Running`/`Healthy` with no errors in any
+   service's logs, `curl localhost:18000/dashboard?household_id=...`
    responds correctly against the freshly-initialized (still empty)
-   schema.
+   schema, and a real bank-statement CSV already sitting in
+   `data/stage/bank_statements/real/` got picked up and processed into
+   Docker's own `real_expenses` table within one poll interval, with no
+   command run by hand. `watcher` needs Ollama reachable at
+   `OLLAMA_BASE_URL` for `real/` files - see "Local-only processing for
+   real bank data" above for the `host.docker.internal` wiring this
+   already has.
+
+   **Ports are deliberately offset from the local-dev ones** (`18501` not
+   `8501`, `18000` not `8000`, `15173` not `5173`, `15432` not `5432`,
+   `18025`/`11025` not `8025`/`1125`) so the Docker stack and a locally-run
+   `streamlit run app.py`/`uvicorn api:app`/`npm run dev` can run at the
+   same time without a port conflict - verified live: both running
+   simultaneously, each reachable on its own port, no errors.
 3. Seed demo data - a deliberately separate, one-off step (real
    OpenAI-embeddings calls, not something that should silently re-run
    and re-bill every `up`), **not** part of the command above:
@@ -432,13 +447,17 @@ PostgreSQL/pgvector build required.
    above then returns real category/month data.
 4. Try it:
 
-       curl "http://localhost:8000/dashboard?household_id=household-1"
-       curl -X POST http://localhost:8000/chat -H "Content-Type: application/json" \
+       curl "http://localhost:18000/dashboard?household_id=household-1"
+       curl -X POST http://localhost:18000/chat -H "Content-Type: application/json" \
          -d '{"question": "How much did I spend on groceries in September?", "household_id": "household-1"}'
 
-   Or just open `http://localhost:8501` (Streamlit) or
-   `http://localhost:5173` (React) in a browser - both are already
-   running from step 2.
+   Or just open `http://localhost:18501` (Streamlit) or
+   `http://localhost:15173` (React) in a browser - both are already
+   running from step 2. **Note:** Docker's database is a separate,
+   independent Postgres instance from a locally-run one - the Overview
+   page (or anything else) won't show the same numbers as your local
+   setup unless you've seeded/ingested the same data into both. That's
+   expected, not a bug.
 
 Need only a subset while iterating (e.g. just the database)? Pass
 specific service names instead of the bare command:
@@ -834,13 +853,30 @@ folders every `WATCH_INTERVAL_SECONDS` (default 10) and calls
 `run_ingestion` each time, so dropping a file in gets picked up and
 processed without a manual run or clicking "Run ingestion now":
 
-    uv run python watch_ingestion.py household-1   # Ctrl+C to stop
+    uv run python watch_ingestion.py                # watches the first household
+    uv run python watch_ingestion.py household-1     # or a specific one
 
 Polling, not filesystem events - no new dependency, and `run_ingestion`
-is already idempotent (skips anything already staged), so polling with
-nothing new costs only the scan itself. Confirmed live: a file dropped
-into `data/stage/bank_statements/real/` while the watcher was running got
-picked up and processed within one poll interval, with no manual step.
+is already idempotent (skips anything genuinely `processed`), so polling
+with nothing new costs only the scan itself. Confirmed live: a file
+dropped into `data/stage/bank_statements/real/` while the watcher was
+running got picked up and processed within one poll interval, with no
+manual step. Also part of the default `docker compose up` as its own
+`watcher` service - see "Docker" above.
+
+**A file interrupted mid-processing resumes, it isn't stuck forever.**
+`_already_staged()` only treats `status = 'processed'` as "done" - a
+`pending`/`in_progress` row (a prior run that never finished - container
+killed, crash, `docker compose down` mid-ingestion) doesn't block a
+retry. Found live: a real file got cut off by a `docker compose down`
+while still processing and stayed `in_progress` indefinitely, silently
+skipped by the watcher on every poll afterward with no way to recover.
+Fixed so `_stage_file()` reuses that same row on retry (not a second row
+for the same file) and processing resumes correctly - the per-transaction
+duplicate check already in place skips whatever the interrupted attempt
+managed to write before being cut off, so nothing gets double-counted.
+Verified live (a real stuck file resumed and completed) and covered in
+`tests/test_ingest.py`.
 
 For each bank-statement CSV, this parses every transaction
 (`bank_statement.py`), infers a merchant and category per transaction via
@@ -944,7 +980,7 @@ the five is unset, `send_email()` logs and skips rather than raising,
 since a missing email config must never block the actual ingestion work.
 To test this live without a real mailbox, `docker compose up -d mailpit`
 runs a local SMTP catcher (accepts any login, never delivers mail, caught
-messages show up at http://localhost:8025) - point `.env` at it per the
+messages show up at http://localhost:18025) - point `.env` at it per the
 commented-out block in `.env.example` (this also sets `SMTP_USE_TLS=false`,
 since Mailpit's plaintext SMTP doesn't speak STARTTLS the way a real
 provider does).

@@ -81,6 +81,56 @@ def test_bank_statement_sends_arrival_and_processed_notifications(
         assert cur.fetchone()[0] == 1
 
 
+def test_an_interrupted_run_resumes_instead_of_being_skipped_forever(
+    tmp_path, monkeypatch, cleanup_staged
+):
+    """A prior run that never finished (container killed, crash) leaves a
+    staged_files row at status='in_progress' with no result - found live
+    via a `docker compose down` mid-ingestion. Before the fix,
+    _already_staged() treated ANY row (regardless of status) as "done",
+    so that file was silently skipped on every future run, forever.
+    _stage_file() must reuse that same row (not insert a second one for
+    the same file) and process the file for real this time."""
+    file_name = f"test-statement-{uuid.uuid4().hex[:8]}.csv"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text(
+        "Date,Description,Amount\n"
+        "01/11/2026,EFTPOS TEST MERCHANT SYDNEY AU,-42.50\n"
+    )
+
+    # Simulate a prior, interrupted attempt - a real row left dangling at
+    # in_progress, same shape _stage_file() itself would have written.
+    with db_connection.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO staged_files
+                (household_id, file_name, source_type, arrival_source, status, processing_started_at)
+            VALUES (%s, %s, 'bank_statement', 'manual_copy', 'in_progress', now() - interval '1 hour')
+            RETURNING id
+            """,
+            (HOUSEHOLD, file_name),
+        )
+        stale_id = cur.fetchone()[0]
+
+    merchant_name = f"Test Merchant {uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(
+        ingest, "infer_merchant_and_category",
+        lambda raw_description, household_id, is_real_data: {"merchant": merchant_name, "category": "groceries"},
+    )
+
+    ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT id, status, result FROM staged_files WHERE file_name = %s", (file_name,))
+        rows = cur.fetchall()
+        assert len(rows) == 1, "retry must reuse the existing row, not insert a second one"
+        assert rows[0] == (stale_id, "processed", "success")
+
+        cur.execute("SELECT count(*) FROM expenses WHERE merchant = %s", (merchant_name,))
+        assert cur.fetchone()[0] == 1
+
+
 def test_destination_table_is_set_even_with_multiple_transactions(
     tmp_path, monkeypatch, cleanup_staged
 ):

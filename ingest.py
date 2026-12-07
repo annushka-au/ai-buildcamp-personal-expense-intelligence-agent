@@ -247,17 +247,45 @@ def _infer_via_local_model(raw_description, instructions):
 def _already_staged(household_id, file_name):
     """Scoped to (household_id, file_name), not file_name alone - the
     physical stage folder is shared, so the same file name can legitimately
-    be processed once per household across separate ingestion runs."""
+    be processed once per household across separate ingestion runs.
+
+    Only `status = 'processed'` blocks a retry - a `pending`/`in_progress`
+    row means a prior run was interrupted before finishing (container
+    killed, crash, `docker compose down` mid-run) and must NOT count as
+    "already done", or that file would be stuck unprocessed forever with
+    no way to recover. Confirmed live: a file killed mid-ingestion by a
+    `docker compose down` stayed `in_progress` indefinitely and was
+    silently skipped on every subsequent watcher poll until this fix."""
     with db_connection.cursor() as cur:
         cur.execute(
-            "SELECT 1 FROM staged_files WHERE household_id = %s AND file_name = %s",
+            "SELECT 1 FROM staged_files WHERE household_id = %s AND file_name = %s AND status = 'processed'",
             (household_id, file_name),
         )
         return cur.fetchone() is not None
 
 
 def _stage_file(household_id, file_name, source_type):
+    """Reuses an existing pending/in_progress row for this (household_id,
+    file_name) if one exists, instead of always inserting a new one - a
+    retry after an interrupted run resumes the SAME audit-trail row
+    (reset to in_progress) rather than adding a second row for the same
+    file. Safe to resume: the per-transaction duplicate-check in
+    process_bank_statement already skips whatever a prior, interrupted
+    attempt managed to write before it was cut off."""
     with db_connection.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE staged_files
+            SET status = 'in_progress', processing_started_at = now(),
+                processing_ended_at = NULL, result = NULL
+            WHERE household_id = %s AND file_name = %s AND status != 'processed'
+            RETURNING id
+            """,
+            (household_id, file_name),
+        )
+        row = cur.fetchone()
+        if row:
+            return row[0]
         cur.execute(
             """
             INSERT INTO staged_files

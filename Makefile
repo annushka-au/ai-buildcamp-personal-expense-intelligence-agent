@@ -1,4 +1,4 @@
-.PHONY: help install app api frontend test test-judge \
+.PHONY: help install app api frontend watch test test-judge \
         db-schema db-seed db-reset docker-up docker-seed docker-down \
         evals eval-retrieval eval-feedback lint
 
@@ -10,6 +10,7 @@ help:
 	@echo "  make app            Streamlit app (localhost:8501)"
 	@echo "  make api            FastAPI (localhost:8000)"
 	@echo "  make frontend       React dev server (localhost:5173)"
+	@echo "  make watch          watch_ingestion.py - auto-process data/stage/bank_statements/"
 	@echo ""
 	@echo "Database"
 	@echo "  make db-schema      apply db/schema.sql + db/staging.sql"
@@ -17,7 +18,9 @@ help:
 	@echo "  make db-reset       destructive: reset_and_seed() demo households"
 	@echo ""
 	@echo "Docker (the whole stack - see README's \"Docker\" section)"
-	@echo "  make docker-up      docker compose up -d (db, api, app, frontend, mailpit)"
+	@echo "  make docker-up      docker compose up -d (db, api, app, frontend, watcher, mailpit)"
+	@echo "                      app :18501  api :18000  frontend :15173  db :15432  mailpit :18025"
+	@echo "                      (offset from local-dev ports so both can run at once)"
 	@echo "  make docker-seed    docker compose --profile seed run --rm seed"
 	@echo "  make docker-down    docker compose down"
 	@echo ""
@@ -39,6 +42,9 @@ api:
 
 frontend:
 	cd frontend && npm install && npm run dev
+
+watch:
+	uv run python watch_ingestion.py
 
 db-schema:
 	psql "$$DATABASE_URL" -f db/schema.sql
