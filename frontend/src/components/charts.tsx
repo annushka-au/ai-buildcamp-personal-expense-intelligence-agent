@@ -14,7 +14,11 @@ import type { GroupedValue } from "@/types"
 // largest dependency from ~1MB to a fraction of that.
 echarts.use([BarChart, LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 
-const PRIMARY = "#4f46e5"
+// dashboard_style.py's CATEGORY_HUES[0] - same indigo the Streamlit
+// dashboard's pie charts use for their first category, so a single-series
+// bar/line chart here doesn't introduce a color the Streamlit side never
+// uses.
+const PRIMARY = "#4338ca"
 
 export function CategoryBarChart({ data }: { data: GroupedValue[] }) {
   return (

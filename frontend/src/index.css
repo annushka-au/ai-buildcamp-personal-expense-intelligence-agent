@@ -8,6 +8,7 @@
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
+    --color-live: var(--live);
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -48,73 +49,88 @@
     --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* "Household HQ" palette - ported from app.py's Streamlit theme so the
+   React and Streamlit interfaces read as the same product, not two
+   unrelated designs. Source tokens there: --bg/--surface #ffffff,
+   --surface2 #f0f0f0, --line #d9d9d9, --ink #000000, --ink-soft #595959,
+   --accent #b8860b (amber), --critical #c0392b, --info #1a5fb4,
+   --live #d6006e (the loud pink Demo/Real-data indicator). Chart colors
+   (--chart-1..5) are the first five of dashboard_style.py's CATEGORY_HUES,
+   so a category keeps the same color in both the Streamlit and React
+   dashboards, not just within one of them. */
 :root {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
+    --background: #ffffff;
+    --foreground: #000000;
+    --card: #ffffff;
+    --card-foreground: #000000;
+    --popover: #ffffff;
+    --popover-foreground: #000000;
+    --primary: #b8860b;
+    --primary-foreground: #ffffff;
+    --secondary: #f0f0f0;
+    --secondary-foreground: #000000;
+    --muted: #f0f0f0;
+    --muted-foreground: #595959;
+    --accent: #f0f0f0;
+    --accent-foreground: #000000;
+    --destructive: #c0392b;
+    --border: #d9d9d9;
+    --input: #d9d9d9;
+    --ring: #b8860b;
+    --chart-1: #4338ca;
+    --chart-2: #2563eb;
+    --chart-3: #16a34a;
+    --chart-4: #d97706;
+    --chart-5: #db2777;
     --radius: 0.625rem;
-    --sidebar: oklch(0.985 0 0);
-    --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.205 0 0);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.97 0 0);
-    --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
-    --sidebar-ring: oklch(0.708 0 0);
+    --sidebar: #f0f0f0;
+    --sidebar-foreground: #000000;
+    --sidebar-primary: #b8860b;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #ffffff;
+    --sidebar-accent-foreground: #000000;
+    --sidebar-border: #d9d9d9;
+    --sidebar-ring: #b8860b;
+    /* Not part of shadcn's standard token set - the pink "real data"
+       indicator, used directly where App.tsx needs that exact loud
+       signal (see the Alert/Select treatment there), not a generic
+       accent any other component should reach for. */
+    --live: #d6006e;
 }
 
 .dark {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
-    --sidebar: oklch(0.205 0 0);
-    --sidebar-foreground: oklch(0.985 0 0);
-    --sidebar-primary: oklch(0.488 0.243 264.376);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
-    --sidebar-accent-foreground: oklch(0.985 0 0);
-    --sidebar-border: oklch(1 0 0 / 10%);
-    --sidebar-ring: oklch(0.556 0 0);
+    --background: #0b0b0b;
+    --foreground: #f2f2f2;
+    --card: #161616;
+    --card-foreground: #f2f2f2;
+    --popover: #161616;
+    --popover-foreground: #f2f2f2;
+    --primary: #d9a441;
+    --primary-foreground: #1a1200;
+    --secondary: #232323;
+    --secondary-foreground: #f2f2f2;
+    --muted: #232323;
+    --muted-foreground: #a3a3a3;
+    --accent: #232323;
+    --accent-foreground: #f2f2f2;
+    --destructive: #e05a4a;
+    --border: #2e2e2e;
+    --input: #2e2e2e;
+    --ring: #d9a441;
+    --chart-1: #6366f1;
+    --chart-2: #3b82f6;
+    --chart-3: #22c55e;
+    --chart-4: #f59e0b;
+    --chart-5: #ec4899;
+    --sidebar: #161616;
+    --sidebar-foreground: #f2f2f2;
+    --sidebar-primary: #d9a441;
+    --sidebar-primary-foreground: #1a1200;
+    --sidebar-accent: #232323;
+    --sidebar-accent-foreground: #f2f2f2;
+    --sidebar-border: #2e2e2e;
+    --sidebar-ring: #d9a441;
+    --live: #ff3ea5;
 }
 
 @layer base {

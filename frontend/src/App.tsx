@@ -69,9 +69,16 @@ function App() {
         </div>
       </header>
 
+      {/* Pink, not red - this isn't an error state, it's the same loud
+          "you're on real data" signal the Streamlit sidebar's Demo/Real
+          switch uses (--live in index.css), so the two interfaces agree
+          on what "real data" looks like, not just what it says. */}
       <Alert
-        variant={isRealData ? "destructive" : "default"}
-        className="mt-3 py-2"
+        className={
+          isRealData
+            ? "mt-3 border-live/50 bg-live/10 py-2 text-live [&_[data-slot=alert-description]]:text-live"
+            : "mt-3 py-2"
+        }
       >
         <AlertDescription>
           {isRealData

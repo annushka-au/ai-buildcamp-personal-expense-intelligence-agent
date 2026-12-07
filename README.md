@@ -337,9 +337,8 @@ same reason a real deployment wouldn't ship it as-is.
 
 ## API + React frontend
 
-The planned React frontend (see `ARCHITECTURE.md`'s "UI layer") sits behind
-a small FastAPI layer rather than calling `agent.py` directly, the way
-`app.py` does.
+The React frontend sits behind a small FastAPI layer rather than calling
+`agent.py` directly, the way `app.py` does.
 
 Start the API:
 
@@ -348,8 +347,9 @@ Start the API:
 This serves `GET /households` (lists every household - see "Multi-household
 support" above), `POST /chat` (`{question, household_id}` in, an answer
 plus the tool-call trace out), and `GET /dashboard?household_id=...` (the
-same category/month/budget/anomaly/recurring-charge data
-`pages/Dashboard.py` shows) at `http://localhost:8000`.
+same category/month/budget/anomaly/recurring-charge data the Streamlit
+Reports pages show - see "Code organization" above) at
+`http://localhost:8000`.
 Every route is behind a network-access guardrail - only `127.0.0.1`/`::1`
 by default; set `ALLOWED_NETWORKS` in `.env` to widen it (see
 "Guardrails" below) if the frontend runs on a different machine.
@@ -387,6 +387,18 @@ React app:
   the original library can't parse at all) into a single-page PDF via
   `jsPDF`. Both libraries are dynamically `import()`-ed only when the
   button is clicked, so they add nothing to the initial page load.
+
+**Shares the Streamlit app's "Household HQ" palette, not its own design.**
+`frontend/src/index.css`'s theme tokens (`--background`, `--primary`,
+`--chart-1`..`--chart-5`, etc.) are ported directly from `app.py`'s CSS
+block - white surface, black text, the same amber accent, and the same
+five leading colors from `dashboard_style.py`'s `CATEGORY_HUES` for
+chart series, so a category keeps the same color whether you're looking
+at the Streamlit dashboard or this one. The loud pink "real data"
+indicator (`--live`, Streamlit's Demo/Real switch) is also carried over,
+used on the "🔴 REAL DATA" alert in `App.tsx`. Verified live (built with
+`npm run build`, no type errors; screenshots of both tabs in a running
+browser).
 
 ## Docker
 
