@@ -753,6 +753,24 @@ from a bare list. Confirmed live: "a variety store" (a variety store)
 went from `dining` to `household` once a previously-categorized general
 store (`Bunnings` → `household`) was available as a retrieved example.
 
+The same retrieved examples also ground the **merchant name**, not just
+the category - confirmed live against a real export: the same utility
+biller billed through BPAY came back as `Origin Energy`, `origin energy`, `ORIGIN`,
+`Origin Energy electricity`, and `origin` across different months (a different
+payment reference each time gave the model nothing to recognize it by),
+which meant `find_recurring_charges`' exact-merchant-match grouping never
+saw them as the same business at all - 9 real gas/electricity bills,
+invisible as "recurring". The retrieved examples now show the *merchant*
+each past transaction was given, not just its category, with an explicit
+instruction to reuse an exact match once the model recognizes the same
+underlying business - confirmed live: three different raw BPAY lines for
+the same biller all converged on `Origin Energy`. Separately, the dashboard's
+`find_recurring_charges` call also widens `amount_tolerance_pct` to 50
+(the function's own default is 10) - a utility bill genuinely varies
+with usage month to month, unlike a fixed-price subscription, so the
+tight default hid real recurring bills as not "similar enough" in
+amount.
+
 `db/staging.sql` (applied above, alongside `db/schema.sql`) adds:
 
 - **`status_dictionary`**, **`result_dictionary`**, and (from `schema.sql`)

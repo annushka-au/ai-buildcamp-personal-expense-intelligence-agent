@@ -154,7 +154,11 @@ with st.expander("Anomalies", expanded=True):
         st.info("No anomalies detected - every transaction is in line with this household's own typical spending per category.")
 
 with st.expander("Recurring charges", expanded=True):
-    recurring = find_recurring_charges(household_id, is_real_data=is_real_data)
+    # A wider tolerance than the function's own default (10%) - utility
+    # bills (gas/water/electricity) genuinely vary month to month with
+    # usage, unlike a fixed-price subscription, so the default was too
+    # tight to recognize them as recurring at all.
+    recurring = find_recurring_charges(household_id, is_real_data=is_real_data, amount_tolerance_pct=50)
     if recurring:
         by_category_totals = {}
         for r in recurring:

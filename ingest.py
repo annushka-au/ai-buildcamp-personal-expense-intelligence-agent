@@ -138,10 +138,19 @@ def _find_similar_examples(raw_description, household_id, is_real_data):
     if not rows:
         return ""
 
-    examples = "\n".join(f'- "{description}" -> {category}' for merchant, category, description in rows)
+    examples = "\n".join(
+        f'- "{description}" -> merchant: "{merchant}", category: {category}'
+        for merchant, category, description in rows
+    )
     return (
         "\n\nSimilar transactions this household has already categorized "
-        f"(for reference, not a strict rule):\n{examples}"
+        "(for reference, not a strict rule) - if one of these is clearly "
+        "the same underlying business as the new line (e.g. the same "
+        "utility provider billed through a different payment reference "
+        "each month), reuse its EXACT merchant name rather than a new "
+        "spelling or variant, so repeat bills from the same business "
+        f"group together instead of looking like different merchants "
+        f"each time:\n{examples}"
     )
 
 
