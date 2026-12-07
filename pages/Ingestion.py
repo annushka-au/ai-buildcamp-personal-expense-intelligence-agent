@@ -1,0 +1,99 @@
+"""
+Ingestion monitoring - a third Streamlit page, next to app.py's chat and
+Dashboard.py's analytics. Shows the audit trail of every file dropped into
+data/stage/{bank_statements/{real,synthetic},receipts}/ for this
+household: when it arrived, how long processing took, whether it
+succeeded or failed, and which table (expenses vs real_expenses) its data
+landed in - see ingest.py's list_staged_files and README's "Local-only
+processing for real bank data".
+
+Also lets you trigger a run directly from the UI (ingest.run_ingestion),
+so dropping a real bank CSV into data/stage/bank_statements/real/ and
+checking it got processed never requires the command line.
+"""
+
+import pandas as pd
+import streamlit as st
+
+from agent import list_households
+from ingest import list_staged_files, run_ingestion
+
+st.set_page_config(page_title="Ingestion Monitor", page_icon="📥")
+st.title("📥 Ingestion Monitor")
+st.caption(
+    "Audit trail for files dropped into data/stage/ - arrival, processing time, "
+    "result, and which table the data was written to."
+)
+
+households = list_households()
+selected_household = st.selectbox(
+    "Household", households, format_func=lambda h: h["name"], key="household"
+)
+household_id = selected_household["id"]
+
+st.info(
+    "Drop a real bank CSV into **data/stage/bank_statements/real/** (always "
+    "processed locally, never a paid LLM) or a test/demo one into "
+    "**data/stage/bank_statements/synthetic/** (cloud LLM), then run below."
+)
+
+if st.button("▶ Run ingestion now", type="primary"):
+    with st.spinner("Scanning stage folders and processing any waiting files…"):
+        run_ingestion(household_id)
+    st.rerun()
+
+rows = list_staged_files(household_id)
+
+if not rows:
+    st.info("No files have been staged for this household yet.")
+else:
+    RESULT_BADGE = {
+        "success": "✅ Success",
+        "duplicate": "🔁 Duplicate",
+        "needs_human_review": "⚠️ Needs review",
+        "failed": "❌ Failed",
+    }
+    DESTINATION_LABEL = {
+        "expenses": "expenses (demo)",
+        "real_expenses": "real_expenses (real)",
+    }
+
+    def _duration(r):
+        if not r["processing_started_at"] or not r["processing_ended_at"]:
+            return None
+        return (r["processing_ended_at"] - r["processing_started_at"]).total_seconds()
+
+    table = pd.DataFrame([
+        {
+            "Document": r["file_name"],
+            "Source": r["source_type"],
+            "Arrived": r["arrived_at"],
+            "Status": r["status"],
+            "Result": RESULT_BADGE.get(r["result"], r["result"] or "—"),
+            "Processing time (s)": _duration(r),
+            "Written at": r["processing_ended_at"],
+            "Written to": DESTINATION_LABEL.get(r["destination_table"], r["destination_table"] or "—"),
+            "Notes": r["notes"] or "",
+        }
+        for r in rows
+    ])
+
+    def _highlight_result(row):
+        color = {
+            "✅ Success": "background-color: #e3f7e3",
+            "🔁 Duplicate": "background-color: #eef2f7",
+            "⚠️ Needs review": "background-color: #fff3cd",
+            "❌ Failed": "background-color: #fde2e2",
+        }.get(row["Result"], "")
+        return [color] * len(row)
+
+    styled = table.style.apply(_highlight_result, axis=1)
+    st.dataframe(styled, hide_index=True)
+
+    in_progress = [r for r in rows if r["status"] == "in_progress"]
+    if in_progress:
+        st.warning(
+            f"{len(in_progress)} file(s) still `in_progress` - either a run is "
+            "currently working on them, or a previous run was interrupted "
+            "mid-file. Re-run ingestion to retry, or check logs if this persists."
+        )

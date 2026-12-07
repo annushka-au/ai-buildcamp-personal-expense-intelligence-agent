@@ -77,11 +77,17 @@ CREATE TABLE staged_files (
     processing_ended_at    TIMESTAMPTZ,
 
     result                 TEXT REFERENCES result_dictionary(code),
-    -- Exactly one of these is set on success, matching which table the
-    -- record landed in (expenses = synthetic/demo, real_expenses = a
-    -- real household's real data - see db/schema.sql, agent.py's
-    -- EXPENSE_TABLES). Two nullable FKs rather than one, because a
-    -- single column can't reference two different tables in Postgres.
+    -- Which table this file's data was/would be written to - set
+    -- directly from is_real_data, independent of outcome, since the two
+    -- FK columns below are only populated when exactly one row was
+    -- written (a bank statement with several transactions leaves both
+    -- NULL even on success - this column is the reliable way to answer
+    -- "which table" for every file, not just single-transaction ones).
+    destination_table      TEXT CHECK (destination_table IN ('expenses', 'real_expenses')),
+    -- Exactly one of these is set when exactly one row was written,
+    -- matching destination_table above. Two nullable FKs rather than
+    -- one, because a single column can't reference two different
+    -- tables in Postgres.
     expense_id             TEXT REFERENCES expenses(id),
     real_expense_id        TEXT REFERENCES real_expenses(id),
     notes                  TEXT,

@@ -23,6 +23,7 @@ from datetime import datetime
 import httpx
 from dotenv import load_dotenv
 from openai import OpenAI
+from psycopg.rows import dict_row
 
 load_dotenv(override=True)
 
@@ -172,20 +173,27 @@ def _stage_file(household_id, file_name, source_type):
         return cur.fetchone()[0]
 
 
-def _finish_staging(staged_id, result, expense_id=None, real_expense_id=None, notes=None):
-    """expense_id and real_expense_id are separate nullable FK columns
-    (one into `expenses`, one into `real_expenses` - a single column
-    can't reference two different tables); at most one is ever set,
-    matching whichever table write_expense_record actually wrote to."""
+def _finish_staging(
+    staged_id, result, destination_table=None, expense_id=None, real_expense_id=None, notes=None,
+):
+    """destination_table is set whenever a destination is known (even on
+    failure/duplicate, so "which table would this have gone to" is always
+    answerable) - expense_id/real_expense_id are separate nullable FK
+    columns (one into `expenses`, one into `real_expenses` - a single
+    column can't reference two different tables) and are only set when
+    exactly one row was written, so destination_table is the reliable
+    "which table" answer for every file, not just single-transaction
+    ones."""
     with db_connection.cursor() as cur:
         cur.execute(
             """
             UPDATE staged_files
             SET status = 'processed', processing_ended_at = now(),
-                result = %s, expense_id = %s, real_expense_id = %s, notes = %s
+                result = %s, destination_table = %s,
+                expense_id = %s, real_expense_id = %s, notes = %s
             WHERE id = %s
             """,
-            (result, expense_id, real_expense_id, notes, staged_id),
+            (result, destination_table, expense_id, real_expense_id, notes, staged_id),
         )
 
 
@@ -201,13 +209,14 @@ def process_receipt(household_id, path):
         extracted = extract_and_validate_receipt(path)
     except Exception as exc:
         logger.exception("Receipt extraction failed for %s", file_name)
-        _finish_staging(staged_id, "failed", notes=str(exc))
+        _finish_staging(staged_id, "failed", destination_table="expenses", notes=str(exc))
         return
 
     if extracted["needs_human_review"]:
         _finish_staging(
             staged_id,
             "needs_human_review",
+            destination_table="expenses",
             notes=f"Reconciliation failed: {extracted['validation']}",
         )
         return
@@ -223,6 +232,7 @@ def process_receipt(household_id, path):
         _finish_staging(
             staged_id,
             "duplicate",
+            destination_table="expenses",
             expense_id=dup["existing_record"]["id"],
             notes="Matches an existing expense record.",
         )
@@ -233,7 +243,7 @@ def process_receipt(household_id, path):
         household_id, expense_id, date, merchant, category, description, total,
         source_type="receipt",
     )
-    _finish_staging(staged_id, "success", expense_id=expense_id)
+    _finish_staging(staged_id, "success", destination_table="expenses", expense_id=expense_id)
 
 
 def process_bank_statement(household_id, path, is_real_data):
@@ -245,10 +255,12 @@ def process_bank_statement(household_id, path, is_real_data):
     staged_id = _stage_file(household_id, file_name, "bank_statement")
     notify_file_arrived(file_name, "bank_statement", household_id)
 
+    destination_table = "real_expenses" if is_real_data else "expenses"
+
     try:
         transactions = parse_bank_statement_csv(path)
     except ValueError as exc:
-        _finish_staging(staged_id, "failed", notes=str(exc))
+        _finish_staging(staged_id, "failed", destination_table=destination_table, notes=str(exc))
         notify_file_processed(file_name, household_id, "failed", str(exc))
         return
 
@@ -298,11 +310,31 @@ def process_bank_statement(household_id, path, is_real_data):
     _finish_staging(
         staged_id,
         result,
+        destination_table=destination_table,
         expense_id=None if is_real_data else single_id,
         real_expense_id=single_id if is_real_data else None,
         notes=notes,
     )
     notify_file_processed(file_name, household_id, result, notes)
+
+
+def list_staged_files(household_id, limit=100):
+    """Ingestion audit trail for one household - pages/Ingestion.py's
+    monitoring page, not an LLM tool. Most recently arrived first."""
+    with db_connection.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT file_name, source_type, arrived_at, status, result,
+                   processing_started_at, processing_ended_at,
+                   destination_table, expense_id, real_expense_id, notes
+            FROM staged_files
+            WHERE household_id = %s
+            ORDER BY arrived_at DESC
+            LIMIT %s
+            """,
+            (household_id, limit),
+        )
+        return cur.fetchall()
 
 
 def run_ingestion(household_id):

@@ -209,6 +209,152 @@ def test_bank_statement_sends_arrival_and_processed_notifications(
         assert cur.fetchone()[0] == 1
 
 
+def test_destination_table_is_set_even_with_multiple_transactions(
+    tmp_path, monkeypatch, cleanup_staged
+):
+    """expense_id/real_expense_id are only set when exactly one
+    transaction was written - destination_table must still reliably say
+    which table a multi-transaction file's data went into, which is what
+    pages/Ingestion.py's monitor page relies on."""
+    file_name = f"test-statement-{uuid.uuid4().hex[:8]}.csv"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text(
+        "Date,Description,Amount\n"
+        "01/11/2026,EFTPOS MERCHANT A SYDNEY AU,-10.00\n"
+        "02/11/2026,EFTPOS MERCHANT B SYDNEY AU,-20.00\n"
+    )
+
+    merchant_names = [f"Test Merchant {uuid.uuid4().hex[:8]}" for _ in range(2)]
+    calls = iter(merchant_names)
+    monkeypatch.setattr(
+        ingest, "infer_merchant_and_category",
+        lambda raw_description, is_real_data: {"merchant": next(calls), "category": "groceries"},
+    )
+    monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
+
+    ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=True)
+
+    try:
+        with db_connection.cursor() as cur:
+            cur.execute(
+                "SELECT result, destination_table, expense_id, real_expense_id "
+                "FROM staged_files WHERE file_name = %s",
+                (file_name,),
+            )
+            result, destination_table, expense_id, real_expense_id = cur.fetchone()
+            assert result == "success"
+            assert destination_table == "real_expenses"
+            assert expense_id is None
+            assert real_expense_id is None  # 2 written -> FK not set, by design
+
+            cur.execute(
+                "SELECT count(*) FROM real_expenses WHERE merchant = ANY(%s)", (merchant_names,),
+            )
+            assert cur.fetchone()[0] == 2
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute("DELETE FROM real_expenses WHERE merchant = ANY(%s)", (merchant_names,))
+
+
+def test_list_staged_files_returns_most_recent_first(tmp_path, monkeypatch, cleanup_staged):
+    file_name = f"test-statement-{uuid.uuid4().hex[:8]}.csv"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text(
+        "Date,Description,Amount\n"
+        "01/11/2026,EFTPOS TEST MERCHANT SYDNEY AU,-42.50\n"
+    )
+    monkeypatch.setattr(
+        ingest, "infer_merchant_and_category",
+        lambda raw_description, is_real_data: {"merchant": "List Test Merchant", "category": "groceries"},
+    )
+
+    ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
+
+    rows = ingest.list_staged_files(HOUSEHOLD, limit=5)
+    assert rows[0]["file_name"] == file_name
+    assert rows[0]["destination_table"] == "expenses"
+    assert rows[0]["result"] == "success"
+
+
+def test_real_bank_statement_same_file_reprocessed_does_not_duplicate(
+    tmp_path, monkeypatch, cleanup_staged
+):
+    """Re-running ingestion over the same already-staged real-data file
+    (e.g. a second `uv run python ingest.py` pass, or clicking "Run
+    ingestion now" twice) must never double-count a real household's
+    spending - _already_staged() is the guard, checked before this test
+    even looks at real_expenses."""
+    file_name = f"test-statement-{uuid.uuid4().hex[:8]}.csv"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text(
+        "Date,Description,Amount\n"
+        "01/11/2026,EFTPOS REAL MERCHANT SYDNEY AU,-30.00\n"
+    )
+    merchant = f"Real Dup Test {uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(
+        ingest, "infer_merchant_and_category",
+        lambda raw_description, is_real_data: {"merchant": merchant, "category": "groceries"},
+    )
+    monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
+
+    ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=True)
+    ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=True)  # same file again
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT count(*) FROM staged_files WHERE file_name = %s", (file_name,))
+        assert cur.fetchone()[0] == 1  # not a second row, not reprocessed at all
+
+        cur.execute("SELECT count(*) FROM real_expenses WHERE merchant = %s", (merchant,))
+        assert cur.fetchone()[0] == 1  # not double-written
+
+    # cleanup_staged's teardown deletes this row via staged_files.real_expense_id
+
+
+def test_real_bank_statement_same_transaction_in_a_different_file_is_marked_duplicate(
+    tmp_path, monkeypatch, cleanup_staged
+):
+    """A real household's bank exports can legitimately overlap in date
+    range (e.g. two monthly exports with a shared day) - the same
+    transaction arriving under a different file name must still be
+    caught as a duplicate against real_expenses, not written a second
+    time just because the file name differs from _already_staged()'s
+    point of view."""
+    merchant = f"Real Dup Test {uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(
+        ingest, "infer_merchant_and_category",
+        lambda raw_description, is_real_data: {"merchant": merchant, "category": "groceries"},
+    )
+    monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
+
+    csv_text = (
+        "Date,Description,Amount\n"
+        "01/11/2026,EFTPOS REAL MERCHANT SYDNEY AU,-30.00\n"
+    )
+    file_a = f"test-statement-{uuid.uuid4().hex[:8]}-a.csv"
+    file_b = f"test-statement-{uuid.uuid4().hex[:8]}-b.csv"
+    cleanup_staged.append(file_a)
+    cleanup_staged.append(file_b)
+    path_a = tmp_path / file_a
+    path_b = tmp_path / file_b
+    path_a.write_text(csv_text)
+    path_b.write_text(csv_text)  # different file name, identical transaction
+
+    ingest.process_bank_statement(HOUSEHOLD, path_a, is_real_data=True)
+    ingest.process_bank_statement(HOUSEHOLD, path_b, is_real_data=True)
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT result FROM staged_files WHERE file_name = %s", (file_b,))
+        assert cur.fetchone()[0] == "duplicate"
+
+        cur.execute("SELECT count(*) FROM real_expenses WHERE merchant = %s", (merchant,))
+        assert cur.fetchone()[0] == 1  # written once, not twice
+
+    # cleanup_staged's teardown deletes this row via file_a's staged_files.real_expense_id
+
+
 def test_is_real_data_routes_to_local_model_never_cloud(monkeypatch):
     """is_real_data=True must never reach _infer_via_cloud, no matter what
     - this is the actual privacy guarantee (real bank data never touches
