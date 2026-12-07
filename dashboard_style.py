@@ -37,7 +37,8 @@ def fold_to_other(df, label_col, value_col):
             ignore_index=True,
         )
     color_map = category_color_map([c for c in df[label_col] if c != "Other"])
-    color_map["Other"] = OTHER_GRAY
+    if "Other" in df[label_col].values:
+        color_map["Other"] = OTHER_GRAY
     return df, color_map
 
 

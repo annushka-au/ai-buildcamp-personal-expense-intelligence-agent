@@ -243,6 +243,40 @@ def test_list_staged_files_returns_most_recent_first(tmp_path, monkeypatch, clea
     assert rows[0]["result"] == "success"
 
 
+def test_list_staged_files_only_shows_the_matching_destination_table(cleanup_staged):
+    # Found live: the Imports page showed real-data rows while Demo was
+    # selected, because list_staged_files never filtered by is_real_data
+    # at all - every row for the household came back regardless.
+    demo_file = f"test-filter-demo-{uuid.uuid4().hex[:8]}.csv"
+    real_file = f"test-filter-real-{uuid.uuid4().hex[:8]}.csv"
+    cleanup_staged.append(demo_file)
+    cleanup_staged.append(real_file)
+
+    demo_staged_id = ingest._stage_file(HOUSEHOLD, demo_file, "bank_statement")
+    ingest._finish_staging(demo_staged_id, "success", destination_table="expenses")
+    real_staged_id = ingest._stage_file(HOUSEHOLD, real_file, "bank_statement")
+    ingest._finish_staging(real_staged_id, "success", destination_table="real_expenses")
+
+    demo_rows = ingest.list_staged_files(HOUSEHOLD, is_real_data=False)
+    real_rows = ingest.list_staged_files(HOUSEHOLD, is_real_data=True)
+
+    assert demo_file in [r["file_name"] for r in demo_rows]
+    assert real_file not in [r["file_name"] for r in demo_rows]
+    assert real_file in [r["file_name"] for r in real_rows]
+    assert demo_file not in [r["file_name"] for r in real_rows]
+
+
+def test_list_staged_files_defaults_to_demo_when_is_real_data_is_omitted(cleanup_staged):
+    real_only_file = f"test-default-real-{uuid.uuid4().hex[:8]}.csv"
+    cleanup_staged.append(real_only_file)
+    staged_id = ingest._stage_file(HOUSEHOLD, real_only_file, "bank_statement")
+    ingest._finish_staging(staged_id, "success", destination_table="real_expenses")
+
+    rows = ingest.list_staged_files(HOUSEHOLD)  # is_real_data omitted entirely
+
+    assert real_only_file not in [r["file_name"] for r in rows]
+
+
 def test_real_bank_statement_same_file_reprocessed_does_not_duplicate(
     tmp_path, monkeypatch, cleanup_staged
 ):
