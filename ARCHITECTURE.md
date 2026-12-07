@@ -196,9 +196,8 @@ for real bank data".
 | UI | ✅ Streamlit chat + React chat (`api.py`) | ✅ Streamlit chat + React chat | ✅ Streamlit + React dashboard pages |
 | Monitoring | ✅ Logfire | ✅ Logfire | n/a |
 
-Still open: a long-running file watcher for `data/stage/` (today,
-`ingest.py` is an on-demand pass, not a watcher); budgets are seeded fixed
-values with no UI to edit them; the anomaly check is a simple
+Still open: budgets are seeded fixed values with no UI to edit them; the
+anomaly check is a simple
 same-category-average outlier test, not a real statistical model; no
 drill-down from a chart/table into the underlying transactions. Export
 (CSV per table everywhere, a full-dashboard PDF snapshot in the React UI)

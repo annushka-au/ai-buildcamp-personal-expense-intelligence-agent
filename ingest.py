@@ -2,9 +2,9 @@
 Real ingestion pipeline: wires stage_scanner.py (what's waiting),
 receipt_extraction.py (extract + reconcile a receipt image), and
 bank_statement.py (parse a bank CSV) into the expenses/staged_files
-tables - the "scan the stage folders" step README.md describes as not
-automated yet. No long-running watcher; run_ingestion() is one on-demand
-pass over both stage folders.
+tables. run_ingestion() itself is one on-demand pass over all stage
+folders - watch_ingestion.py calls it repeatedly on a poll loop for
+automatic processing, rather than this module running its own loop.
 
 staged_files is one row per FILE (db/staging.sql). A receipt file maps to
 exactly one expense - a clean 1:1. A bank-statement CSV maps to many

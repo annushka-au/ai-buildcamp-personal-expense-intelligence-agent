@@ -326,10 +326,12 @@ This is currently just a dry prototype - a single simple test (`tests/test_agent
 
 `tests/test_classify.py`, `tests/test_bank_statement.py`, `tests/test_stage_scanner.py`, and `tests/test_receipt_extraction.py` cover `classify.py`, `bank_statement.py`, `stage_scanner.py`, and `receipt_extraction.py` (the file-ingestion building blocks - see "Ingestion staging" below). These generate their own sample files on the fly using pytest's `tmp_path`, so no test data of any kind is committed to this repo - nothing to inspect or worry about there. `tests/test_ingest.py` covers `ingest.py`'s own orchestration (staging bookkeeping, dedup, writing) against the real database, with `extract_and_validate_receipt` stubbed for determinism and every created row cleaned up afterward - including that reprocessing the same real-data file, or the same transaction arriving under a different file name, never double-writes `real_expenses`, and that `destination_table` is set correctly even for a multi-transaction bank statement (where the per-row FK columns aren't). `tests/test_guardrails.py` covers `guardrails.py` - see "Guardrails" below. `tests/test_multi_household.py` proves the two seeded households' data never crosses - see "Multi-household support" above. `tests/test_dashboard_analytics.py` covers `get_budget_comparison`/`find_anomalies` against the real data - see "Try the Agent" above. `tests/test_real_expenses_routing.py` proves `is_real_data` isolates every read-path function (`query_expenses`, `search_expenses`, `find_recurring_charges`, `get_budget_comparison`, `find_anomalies`) to `real_expenses`, not just the write path - see "Local-only processing for real bank data" below. `tests/test_notifications.py` covers `notifications.py` with `smtplib.SMTP` replaced by a mock - no real email is ever sent by the test suite.
 
-### Testing against your own real bank statement (manual, for now)
+### Testing against your own real bank statement
 
-There's no automated file-watcher yet (see `ARCHITECTURE.md`), but you can
-exercise the real parsing code against a real file right now:
+`watch_ingestion.py` processes dropped files automatically (see
+"Ingestion staging" below); the steps here exercise the same parsing
+code directly, without the watcher running, if you want to check what a
+file parses into before dropping it in:
 
 1. Drop your real CSV export into `data/stage/bank_statements/real/` (and
    any real receipt photos/PDFs into `data/stage/receipts/` - the two are
@@ -573,11 +575,24 @@ them somewhere else; otherwise these two defaults are used.
 
 Drop real files into the right folder, then run the ingestion pipeline for
 the household those files belong to (one on-demand pass over all stage
-folders - no long-running watcher yet; the physical folders are shared
-across households, so a run is always for exactly one household at a time
-- see "Multi-household support" below):
+folders; the physical folders are shared across households, so a run is
+always for exactly one household at a time - see "Multi-household
+support" below):
 
     uv run python ingest.py household-1
+
+**Or run it automatically** - `watch_ingestion.py` polls the stage
+folders every `WATCH_INTERVAL_SECONDS` (default 10) and calls
+`run_ingestion` each time, so dropping a file in gets picked up and
+processed without a manual run or clicking "Run ingestion now":
+
+    uv run python watch_ingestion.py household-1   # Ctrl+C to stop
+
+Polling, not filesystem events - no new dependency, and `run_ingestion`
+is already idempotent (skips anything already staged), so polling with
+nothing new costs only the scan itself. Confirmed live: a file dropped
+into `data/stage/bank_statements/real/` while the watcher was running got
+picked up and processed within one poll interval, with no manual step.
 
 For each receipt, this extracts and reconciles it
 (`receipt_extraction.py`), checks for a duplicate, and writes a new
@@ -755,13 +770,12 @@ this kind of project:
 |---|---|
 | UI | ✅ Streamlit (`app.py` + `pages/Dashboard.py` + `pages/Ingestion.py`) **and** a production-grade React frontend (`frontend/` + `api.py`) - TypeScript, shadcn/ui, TanStack Query/Table, Apache ECharts |
 | Docker | ✅ `Dockerfile` + `docker-compose.yml` - `db` (Postgres+pgvector), `api`, `app`, `frontend`, and a one-off `seed` service; verified end to end (built, started, seeded, queried `/chat` and `/dashboard`, loaded both Streamlit pages) |
-| CI/CD | ✅ `.github/workflows/tests.yml` - full 65-test suite against a real `pgvector/pgvector` Postgres service, on every push/PR; verified locally against a disposable Postgres container before committing |
+| CI/CD | ✅ `.github/workflows/tests.yml` - full 85-test suite against a real `pgvector/pgvector` Postgres service, on every push/PR; verified locally against a disposable Postgres container before committing |
 | Guardrails | ✅ `guardrails.py` - direct + indirect prompt-injection guards, code-level write verification, field validation, network-level access control (`api.py` middleware) - see "Guardrails" above |
 | Multi-household (multi-tenant) | ✅ Two isolated households, `household_id` required and code-bound (never LLM-controlled) through every tool - see "Multi-household support" above |
 | Real deployment | ❌ Not done - everything above runs locally/in CI, nothing is hosted publicly. The course material itself treats a live deployment as optional ("you don't have to keep it running until evaluation finishes... record a demo or include screenshots instead") |
 
-Known gaps, not scored against the rubric but worth naming: no long-running
-file watcher for `data/stage/` (an on-demand pass today); email
+Known gaps, not scored against the rubric but worth naming: email
 notifications (`notifications.py`) only wired into the bank-statement
 flow, not receipts yet; no separate "demo/presentation" stage folders
 alongside the real ones (discussed, deliberately deferred - the real
