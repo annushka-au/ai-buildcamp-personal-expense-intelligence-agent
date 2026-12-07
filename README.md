@@ -321,46 +321,6 @@ That's it. `OLLAMA_MODEL` can override the model name if you pull a
 different one; cost tracking correctly reports `$0.00` for local models
 automatically, with no extra configuration.
 
-## Multi-household support
-
-The seeded database has **two** households - "The Original Household" and
-"The Chen Household" - with completely separate, non-overlapping
-transaction data (different merchants, different totals, even a same-day
-same-category Netflix/Spotify subscription that must never cross-match as
-a duplicate between them). The React frontend (`frontend/`, talking to
-`api.py`) shows an explicit household picker; the Streamlit app (`app.py`)
-doesn't - this version is a single-household deployment that always uses
-the first household `list_households()` returns, since that's the
-intended deployment shape for one household's own data. Either way, the
-chat, the dashboard, and ingestion all read/write only the resolved
-household's data.
-
-This is enforced in `agent.py`, not just in the UI: every tool function
-(`search_expenses`, `query_expenses`, `get_top_expenses`,
-`find_recurring_charges`, `check_duplicate_expense`,
-`write_expense_record`) takes `household_id` as a required, code-bound
-parameter - it is **never** part of `TOOL_SCHEMAS`, so the model has no
-way to request a different household's data no matter how a question is
-phrased. `run_agent_traced(question, household_id)` requires it with no
-default, so a caller can't accidentally fall back to "whichever household
-happens to be first" instead of being explicit.
-
-`tests/test_multi_household.py` proves the isolation directly: querying
-(including aggregate totals), searching, and finding recurring charges for
-one household never returns the other's rows; a same-merchant/same-date/
-same-amount transaction in one household doesn't falsely duplicate-match
-the other's; and a record written for one household is invisible when
-querying the other.
-
-**What this is not:** real authentication. `household_id` is a trusted
-parameter from the caller (the UI's picker, or whoever calls the API
-directly) - nothing here verifies that the caller is actually a member of
-that household. A production deployment would put real auth (sessions,
-JWTs, whatever fits) in front of `api.py`, which would supply the
-authenticated user's `household_id` itself rather than trusting a request
-body field. `GET /households` lists every tenant openly for exactly the
-same reason a real deployment wouldn't ship it as-is.
-
 ## API + React frontend
 
 The React frontend sits behind a small FastAPI layer rather than calling
@@ -370,8 +330,8 @@ Start the API:
 
     uv run uvicorn api:app --reload
 
-This serves `GET /households` (lists every household - see "Multi-household
-support" above), `POST /chat` (`{question, household_id}` in, an answer
+This serves `GET /households` (lists every seeded household),
+`POST /chat` (`{question, household_id}` in, an answer
 plus the tool-call trace out), and `GET /dashboard?household_id=...` (the
 same category/month/budget/anomaly/recurring-charge data the Streamlit
 Reports pages show - see "Code organization" above) at
@@ -584,8 +544,15 @@ under "Ingestion staging" below - parsing, stage-folder scanning, and
 `ingest.py`'s own orchestration (staging bookkeeping, dedup, writing)
 against the real database, with every created row cleaned up afterward.
 `tests/test_guardrails.py` covers `guardrails.py` - see "Guardrails"
-below. `tests/test_multi_household.py` proves the two seeded households'
-data never crosses - see "Multi-household support" above.
+below. `tests/test_multi_household.py` proves the two seeded households' data
+never crosses - every tool function takes `household_id` as a required,
+code-bound parameter (never part of `TOOL_SCHEMAS`, so the model can't
+request a different household's data no matter how a question is
+phrased), and this test asserts it directly: querying, searching, and
+finding recurring charges for one household never returns the other's
+rows, a same-merchant/same-date/same-amount transaction doesn't falsely
+duplicate-match across households, and a record written for one is
+invisible when querying the other.
 `tests/test_dashboard_analytics.py` covers `get_budget_comparison`/
 `find_anomalies` against the real data. `tests/test_real_expenses_routing.py`
 proves `is_real_data` isolates every read-path tool (`query_expenses`,
@@ -802,11 +769,12 @@ embeddings) fused with Postgres full-text search, replacing the earlier
 
        psql -d expense_agent -f db/schema.sql
 
-6. Apply the staging schema, then seed `expenses` from **two** synthetic
-   datasets - `data/expenses.json` ("household-1") and
-   `data/expenses_household_2.json` ("household-2"), see "Multi-household
-   support" above - computing each record's embedding (live OpenAI calls,
-   run once):
+6. Apply the staging schema, then seed `expenses` from **two** synthetic,
+   completely isolated datasets - `data/expenses.json` ("household-1") and
+   `data/expenses_household_2.json` ("household-2"), used for proving
+   `household_id` isolation in tests, not a user-facing feature of this
+   version - computing each record's embedding (live OpenAI calls, run
+   once):
 
        psql -d expense_agent -f db/staging.sql
        DATABASE_URL=postgresql://localhost/expense_agent uv run python db/seed_expenses.py
@@ -826,8 +794,10 @@ discovered, not enumerated" below), proper types (`DATE`, `NUMERIC` for
 money - not a float), and indexes on `date`, `category`, `merchant`,
 `household_id`, and `embedding` (HNSW, cosine) - the exact fields
 `query_expenses` and `search_expenses` actually use. It
-also creates `households` (`id`, `name`), seeded with `household-1` and
-`household-2` - see "Multi-household support" above - and `budgets`
+also creates `households` (`id`, `name`), seeded with two isolated
+households (`household-1`, `household-2`) with completely non-overlapping
+transaction data, for proving `household_id` isolation in tests - and
+`budgets`
 (`household_id`, `category`, `monthly_amount`), one monthly target per
 category per household, seeded by `db/seed_expenses.py` alongside the
 expense data and used by the dashboard's budget-vs-actual view. It also
@@ -870,8 +840,7 @@ default is used.
 Drop real files into the right folder, then run the ingestion pipeline for
 the household those files belong to (one on-demand pass over all stage
 folders; the physical folders are shared across households, so a run is
-always for exactly one household at a time - see "Multi-household
-support" below):
+always for exactly one household at a time):
 
     uv run python ingest.py household-1
 
@@ -944,9 +913,11 @@ which model sees its contents:
 
 `is_real_data` is a required parameter with no default, on purpose - the
 same code-bound-guardrail pattern this project already uses for
-`household_id` (see "Multi-household support" above): which branch runs
-is a hard fact about which folder a file came from, never a setting that
-could be left wrong and silently fall through to the cloud.
+`household_id` (required and code-bound on every tool, never exposed to
+the model via `TOOL_SCHEMAS` - see `tests/test_multi_household.py`):
+which branch runs is a hard fact about which folder a file came from,
+never a setting that could be left wrong and silently fall through to
+the cloud.
 
 **Embeddings follow the same split, into two separate tables, not just two
 columns.** A real household's real data and the seeded synthetic/demo
@@ -1268,7 +1239,6 @@ this kind of project:
 | Docker | ✅ `Dockerfile` + `docker-compose.yml` - `db` (Postgres+pgvector), `api`, `app`, `frontend`, `mailpit`, and a one-off `seed` service. **This row's older "verified end to end" claim was stale and wrong** - a fresh `--no-cache` rebuild while reconciling "Best coding practices" below found `Dockerfile` still `COPY`ing `classify.py`/`receipt_extraction.py` (deleted earlier this session - a real rebuild would fail outright), missing `views/`/`assets/`/`dashboard_style.py`/`notifications.py` entirely (the mascot image and the whole Ask AI page silently broke in the container), and `embeddings.py`'s direct `httpx` usage was never a declared dependency. All fixed and actually re-verified live (screenshots of a rebuilt container's Overview and Ask AI pages, both rendering correctly) - see "Code organization"/"Best coding practices" below. |
 | CI/CD | ✅ `.github/workflows/tests.yml` - full 94-test suite against a real `pgvector/pgvector` Postgres service, on every push/PR; verified locally against a disposable Postgres container before committing |
 | Guardrails | ✅ `guardrails.py` - direct + indirect prompt-injection guards, code-level write verification, field validation, network-level access control (`api.py` middleware) - see "Guardrails" above |
-| Multi-household (multi-tenant) | ✅ Two isolated households, `household_id` required and code-bound (never LLM-controlled) through every tool - see "Multi-household support" above |
 | Real deployment | ❌ Not done - everything above runs locally/in CI, nothing is hosted publicly. The course material itself treats a live deployment as optional ("you don't have to keep it running until evaluation finishes... record a demo or include screenshots instead") |
 
 Known gaps, not scored against the rubric but worth naming: email
