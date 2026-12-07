@@ -420,9 +420,17 @@ def process_bank_statement(household_id, path, is_real_data):
     notify_file_processed(file_name, household_id, result, notes)
 
 
-def list_staged_files(household_id, limit=100):
+def list_staged_files(household_id, is_real_data=False, limit=100):
     """Ingestion audit trail for one household - pages/Ingestion.py's
-    monitoring page, not an LLM tool. Most recently arrived first."""
+    monitoring page, not an LLM tool. Most recently arrived first.
+
+    Filtered by destination_table (always set, even on failure/duplicate
+    - see process_bank_statement) to match is_real_data - confirmed live
+    this was missing: the Imports page showed real-data rows while the
+    Demo toggle was selected, since nothing filtered them out before.
+    Every other page in this app scopes strictly by is_real_data; this
+    audit view should too."""
+    destination_table = "real_expenses" if is_real_data else "expenses"
     with db_connection.cursor(row_factory=dict_row) as cur:
         cur.execute(
             """
@@ -430,11 +438,11 @@ def list_staged_files(household_id, limit=100):
                    processing_started_at, processing_ended_at,
                    destination_table, expense_id, real_expense_id, notes
             FROM staged_files
-            WHERE household_id = %s
+            WHERE household_id = %s AND destination_table = %s
             ORDER BY arrived_at DESC
             LIMIT %s
             """,
-            (household_id, limit),
+            (household_id, destination_table, limit),
         )
         return cur.fetchall()
 

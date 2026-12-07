@@ -25,13 +25,18 @@ st.caption(
     "result, and which table the data was written to."
 )
 
-# Household is picked once in app.py's shared header, not duplicated here.
+# Household/data-source are picked once in app.py's shared sidebar, not
+# duplicated here.
 household_id = st.session_state["household"]["id"]
+is_real_data = st.session_state["data_source"] == "Real data"
 
 st.info(
     "Drop a real bank CSV into **data/stage/bank_statements/real/** (always "
     "processed locally, never a paid LLM) or a test/demo one into "
-    "**data/stage/bank_statements/synthetic/** (cloud LLM), then run below."
+    "**data/stage/bank_statements/synthetic/** (cloud LLM), then run below. "
+    "Running processes both at once - the table below only shows "
+    f"**{'real' if is_real_data else 'demo'}** files, matching the "
+    "Demo/Real switch."
 )
 
 if st.button("▶ Run ingestion now", type="primary"):
@@ -39,7 +44,7 @@ if st.button("▶ Run ingestion now", type="primary"):
         run_ingestion(household_id)
     st.rerun()
 
-rows = list_staged_files(household_id)
+rows = list_staged_files(household_id, is_real_data=is_real_data)
 
 if not rows:
     st.info("No files have been staged for this household yet.")

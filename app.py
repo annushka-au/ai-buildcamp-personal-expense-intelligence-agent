@@ -199,7 +199,16 @@ with st.sidebar:
     )
     is_real_data = data_source == "Real data"
 
-    in_progress = sum(1 for r in list_staged_files(household_id) if r["status"] == "in_progress")
+    # Both branches, regardless of the Demo/Real toggle above - this
+    # badge is a global "something's still processing" signal, visible
+    # on every page, not scoped to whichever mode happens to be selected
+    # right now.
+    in_progress = sum(
+        1
+        for is_real in (False, True)
+        for r in list_staged_files(household_id, is_real_data=is_real)
+        if r["status"] == "in_progress"
+    )
     imports_title = f"Imports ({in_progress})" if in_progress else "Imports"
 
     # position="hidden" below suppresses st.navigation's own auto-rendered
