@@ -1016,8 +1016,10 @@ against it instead of the table's original, coarser one).
 |---|---|---|
 | Hand-crafted ground truth dataset instead of an LLM-generated one, documented | 2/2 | `evals/scenarios.csv`'s 52 questions were hand-designed, not LLM-generated - see "Evaluation (Week 6)" above. |
 | Manual evaluation against the ground truth dataset | 2/2 | `evals/label_review.csv`'s 52/52 good/bad labels, with reasoning for each, were assigned by hand via `evals/label_evals.py` - see "Evaluation (Week 6)" above. |
+| User feedback is collected and documented | 0/1 | **Not claimed.** No feedback widget anywhere in the UI (chat, dashboard) - nothing captures a thumbs-up/down or free-text reaction to an answer. |
+| Logs can be automatically turned into a ground-truth dataset for evaluation | 0/2 | **Not claimed.** Logfire collects session/tool-call/cost telemetry (see "Monitoring" above), but nothing reads it back out and turns it into eval scenarios - `evals/scenarios.csv` is hand-written, not log-derived, and there's no script querying Logfire's API for this. |
 
-**Bonus so far: 4/4** on the items scored against above.
+**Bonus so far: 4/7** on the items scored against above.
 
 ### Bonus items
 
