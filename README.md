@@ -374,15 +374,49 @@ they run in milliseconds and can't be flaky the way a live-model test can.
 
 ## Testing
 
-`agent.py` is an importable copy of the Week 2 tool-calling agent from `notebooks/02-rag.ipynb`, extracted so pytest can run it directly.
+The suite is 89 tests, split between fast unit tests (no LLM calls, pure
+functions or the database only) and LLM-judge tests (live model calls,
+evaluating the agent's own behavior rather than asserting on an exact
+string).
 
-Run the test suite:
+Run the whole suite:
 
-    uv run pytest -v -s
+    uv run python -m pytest -q
 
-This is currently just a dry prototype - a single simple test (`tests/test_agent.py`) covering one scenario (the agent must not hallucinate a dollar figure when asked about a category, like "entertainment", that doesn't exist in the data), as a first step before building out a fuller test suite.
+A session-scoped `tests/conftest.py` fixture checks whether the demo
+dataset is already seeded and seeds it automatically if not (`SELECT
+COUNT(*) FROM expenses`, a no-op once data exists) - so the suite is
+runnable on a freshly created, empty database with no manual setup step,
+and also runs in CI via GitHub Actions on every push/PR.
 
-`tests/test_classify.py`, `tests/test_bank_statement.py`, `tests/test_stage_scanner.py`, and `tests/test_receipt_extraction.py` cover `classify.py`, `bank_statement.py`, `stage_scanner.py`, and `receipt_extraction.py` (the file-ingestion building blocks - see "Ingestion staging" below). These generate their own sample files on the fly using pytest's `tmp_path`, so no test data of any kind is committed to this repo - nothing to inspect or worry about there. `tests/test_ingest.py` covers `ingest.py`'s own orchestration (staging bookkeeping, dedup, writing) against the real database, with `extract_and_validate_receipt` stubbed for determinism and every created row cleaned up afterward - including that reprocessing the same real-data file, or the same transaction arriving under a different file name, never double-writes `real_expenses`, and that `destination_table` is set correctly even for a multi-transaction bank statement (where the per-row FK columns aren't). `tests/test_guardrails.py` covers `guardrails.py` - see "Guardrails" below. `tests/test_multi_household.py` proves the two seeded households' data never crosses - see "Multi-household support" above. `tests/test_dashboard_analytics.py` covers `get_budget_comparison`/`find_anomalies` against the real data - see "Try the Agent" above. `tests/test_real_expenses_routing.py` proves `is_real_data` isolates every read-path function (`query_expenses`, `search_expenses`, `find_recurring_charges`, `get_budget_comparison`, `find_anomalies`) to `real_expenses`, not just the write path - see "Local-only processing for real bank data" below. `tests/test_notifications.py` covers `notifications.py` with `smtplib.SMTP` replaced by a mock - no real email is ever sent by the test suite.
+**Unit tests** (`tests/test_bank_statement.py`, `tests/test_stage_scanner.py`,
+`tests/test_ingest.py`) cover the CSV-ingestion building blocks described
+under "Ingestion staging" below - parsing, stage-folder scanning, and
+`ingest.py`'s own orchestration (staging bookkeeping, dedup, writing)
+against the real database, with every created row cleaned up afterward.
+`tests/test_guardrails.py` covers `guardrails.py` - see "Guardrails"
+below. `tests/test_multi_household.py` proves the two seeded households'
+data never crosses - see "Multi-household support" above.
+`tests/test_dashboard_analytics.py` covers `get_budget_comparison`/
+`find_anomalies` against the real data. `tests/test_real_expenses_routing.py`
+proves `is_real_data` isolates every read-path tool (`query_expenses`,
+`search_expenses`, `find_recurring_charges`, `get_budget_comparison`,
+`find_anomalies`) to `real_expenses`, not just the write path - see
+"Local-only processing for real bank data" below. `tests/test_get_top_expenses.py`
+covers the fourth agent tool, `get_top_expenses`, the same way.
+`tests/test_notifications.py` covers `notifications.py` with
+`smtplib.SMTP` replaced by a mock - no real email is ever sent by the test
+suite. `tests/test_dashboard_style.py` covers the shared category-color/
+pie-folding helpers behind every Reports page. `tests/test_seed_expenses.py`
+covers the "Reset demo data" button's `reset_and_seed()` against the real
+database (counts restored, stable across repeated resets, never touches
+`real_expenses`, unlinks rather than FK-blocks on a referencing staged
+file). `tests/test_retrieval_eval.py` covers the Hit Rate/MRR metric
+functions used by the retrieval evaluation below, with synthetic data so
+it doesn't depend on the demo dataset's exact contents. `tests/test_agent.py`
+is the original smoke test: the agent must not hallucinate a dollar figure
+when asked about a category, like "entertainment", that doesn't exist in
+the data.
 
 ### Testing against your own real bank statement
 
@@ -391,19 +425,16 @@ This is currently just a dry prototype - a single simple test (`tests/test_agent
 code directly, without the watcher running, if you want to check what a
 file parses into before dropping it in:
 
-1. Drop your real CSV export into `data/stage/bank_statements/real/` and
-   any real receipt photos/PDFs into `data/stage/receipts/real/` - bank
-   statements and receipts are kept in separate folders on purpose, never
-   mixed. **This is safe** - every stage folder is in `.gitignore`, so
-   anything you put there never gets committed, no matter what. Only each
-   folder's `.gitkeep` (an empty placeholder) is tracked, to keep the
-   folder structure itself in the repo.
+1. Drop your real CSV export into `data/stage/bank_statements/real/`.
+   **This is safe** - every stage folder is in `.gitignore`, so anything
+   you put there never gets committed, no matter what. Only each folder's
+   `.gitkeep` (an empty placeholder) is tracked, to keep the folder
+   structure itself in the repo.
 
-   `real/` vs `synthetic/` (under both `bank_statements/` and `receipts/`)
-   is itself a guardrail, not just an organizing convention: `ingest.py`
-   always routes `real/` files through a **local** model (Ollama) - text
-   for bank-statement merchant/category inference, vision for receipt
-   images - and `synthetic/` files through whichever cloud LLM is
+   `real/` vs `synthetic/` (under `bank_statements/`) is itself a
+   guardrail, not just an organizing convention: `ingest.py` always
+   routes `real/` files' merchant/category inference through a **local**
+   model (Ollama), and `synthetic/` files through whichever cloud LLM is
    configured - a real household's real data never reaches a paid API no
    matter what `LLM_PROVIDER`/`CLOUD_LLM_*` says, because the routing is
    decided by which folder the file is in, not a setting that could be
@@ -419,17 +450,13 @@ file parses into before dropping it in:
        print(transactions[0])  # sanity-check the first one
        "
 
-3. To scan both stage folders and see what's waiting, grouped by type:
+3. To scan the stage folder and see what's waiting, grouped by `real`/
+   `synthetic`:
 
        uv run python3 -c "
        from stage_scanner import scan_all_stage_folders
        print(scan_all_stage_folders())
        "
-
-   `classify.py` (extension-based classification) is no longer the primary
-   way files get typed - which folder a file is in is now the signal - but
-   it's still available as a sanity check that a file's extension matches
-   the folder it was dropped into.
 
 ### LLM Judge
 
@@ -941,13 +968,12 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 | Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
 | Knowledge base and retrieval | 2/2 | pgvector-backed retrieval, used two ways: `search_expenses` (hybrid full-text + vector) and RAG-grounded merchant/category inference (`_find_similar_examples`). Retrieval itself is evaluated, not just used - see "Retrieval evaluation" above: `evals/retrieval_eval.py` compares `vector_only`/`fulltext_only`/`hybrid` on Hit Rate@13 and MRR@13 against 13 hand-labeled queries, hybrid wins outright (1.000/0.869 vs. 0.923/≤0.862), and a deliberately zero-lexical-overlap query shows *why*: `fulltext_only` returns nothing for it, a structural failure hybrid is immune to. |
 | Agents and LLM | 3/3 | A real tool-calling loop (`run_agent_traced`, up to 8 iterations), not one prompt-and-answer call - see "Agents and LLM" above. Four documented tools, each with a narrow job (`search_expenses`, `query_expenses`, `get_top_expenses`, `find_recurring_charges`), explicit tool-selection rules in `AGENT_INSTRUCTIONS`, and every call/result traced in Logfire and shown in the UI. Which LLM runs is decided in code (`is_real_data`), never exposed to the model - real data's reasoning and every tool's embeddings stay local (Ollama/Qwen3); demo data uses a configurable cloud LLM. |
-| Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
-| Testing | 4/4 | 89 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, stage scanning, ingestion orchestration, guardrails, email notifications, dashboard color helpers, demo-data reset, retrieval metrics) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). A session-scoped `conftest.py` fixture self-seeds the demo dataset if the table is empty, so the suite is never dependent on ambient DB state. Code is organized by responsibility, not one script: `agent.py` (tools + loop), `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires them together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `dashboard_style.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
+| Testing | 2/2 | Both kinds, both documented under "Testing" above: 89 fast **unit tests** across `tests/` (bank-statement parsing, stage scanning, ingestion orchestration, guardrails, multi-household isolation, dashboard color helpers, demo-data reset, retrieval metrics, email notifications) runnable with one command, `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"); plus a live **LLM-judge test** (`tests/judge.py`'s `assert_criteria`, exercised by `tests/test_judge.py`) that asks a judge model to grade the agent's real answer and tool-call trace against natural-language criteria, documented with the exact command (`uv run pytest -v -s tests/test_judge.py`) and its actual passing output. A session-scoped `conftest.py` fixture self-seeds the demo dataset if the table is empty, so the suite needs no manual setup on a fresh database. |
 | Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
 
-**Self-assessed so far: 7/7** on the criteria scored against above (this
+**Self-assessed so far: 9/9** on the criteria scored against above (this
 table is being reconciled against a newer, more granular rubric - up to
 18 core points across more, smaller criteria - a row at a time; the
 total below will be corrected once every criterion has been re-scored
