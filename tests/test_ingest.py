@@ -19,6 +19,17 @@ from agent import check_duplicate_expense, db_connection, write_expense_record
 HOUSEHOLD = "household-1"
 
 
+def _batch_mock(per_description):
+    """Wraps a per-description `desc -> {merchant, category}` callable into
+    infer_merchant_and_category_batch's actual signature/return shape (one
+    call covering every description in a chunk, returning a dict keyed by
+    description - not one call/result per description, which is what
+    process_bank_statement now actually calls since the batching change)."""
+    def _mock(descriptions, household_id, is_real_data, **_):
+        return {d: per_description(d) for d in descriptions}
+    return _mock
+
+
 @pytest.fixture
 def cleanup_staged():
     file_names = []
@@ -49,8 +60,8 @@ def test_bank_statement_sends_arrival_and_processed_notifications(
 
     merchant_name = f"Test Merchant {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
-        ingest, "infer_merchant_and_category",
-        lambda raw_description, household_id, is_real_data: {"merchant": merchant_name, "category": "groceries"},
+        ingest, "infer_merchant_and_category_batch",
+        _batch_mock(lambda desc: {"merchant": merchant_name, "category": "groceries"}),
     )
 
     notifications = []
@@ -115,8 +126,8 @@ def test_an_interrupted_run_resumes_instead_of_being_skipped_forever(
 
     merchant_name = f"Test Merchant {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
-        ingest, "infer_merchant_and_category",
-        lambda raw_description, household_id, is_real_data: {"merchant": merchant_name, "category": "groceries"},
+        ingest, "infer_merchant_and_category_batch",
+        _batch_mock(lambda desc: {"merchant": merchant_name, "category": "groceries"}),
     )
 
     ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
@@ -148,11 +159,18 @@ def test_destination_table_is_set_even_with_multiple_transactions(
     )
 
     merchant_names = [f"Test Merchant {uuid.uuid4().hex[:8]}" for _ in range(2)]
-    calls = iter(merchant_names)
-    monkeypatch.setattr(
-        ingest, "infer_merchant_and_category",
-        lambda raw_description, household_id, is_real_data: {"merchant": next(calls), "category": "groceries"},
-    )
+    name_by_description = {}
+
+    def _per_description(desc):
+        # Assigns a stable, distinct merchant name per unique description
+        # the first time it's seen - order-independent (a batch call gets
+        # every description in the chunk at once, not one at a time), but
+        # each of the 2 descriptions here still ends up with its own name.
+        if desc not in name_by_description:
+            name_by_description[desc] = merchant_names[len(name_by_description)]
+        return {"merchant": name_by_description[desc], "category": "groceries"}
+
+    monkeypatch.setattr(ingest, "infer_merchant_and_category_batch", _batch_mock(_per_description))
     monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
 
     ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=True)
@@ -189,8 +207,8 @@ def test_account_column_is_captured_and_written(tmp_path, monkeypatch, cleanup_s
     )
     merchant_name = f"Test Merchant {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
-        ingest, "infer_merchant_and_category",
-        lambda raw_description, household_id, is_real_data: {"merchant": merchant_name, "category": "groceries"},
+        ingest, "infer_merchant_and_category_batch",
+        _batch_mock(lambda desc: {"merchant": merchant_name, "category": "groceries"}),
     )
 
     ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
@@ -218,11 +236,14 @@ def test_large_file_is_processed_in_batches_with_progress_notifications(
     )
     path.write_text("Date,Description,Amount\n" + rows + "\n")
 
-    calls = iter(merchant_names)
-    monkeypatch.setattr(
-        ingest, "infer_merchant_and_category",
-        lambda raw_description, household_id, is_real_data: {"merchant": next(calls), "category": "groceries"},
-    )
+    name_by_description = {}
+
+    def _per_description(desc):
+        if desc not in name_by_description:
+            name_by_description[desc] = merchant_names[len(name_by_description)]
+        return {"merchant": name_by_description[desc], "category": "groceries"}
+
+    monkeypatch.setattr(ingest, "infer_merchant_and_category_batch", _batch_mock(_per_description))
     batch_calls = []
     monkeypatch.setattr(
         ingest, "notify_batch_processed",
@@ -252,10 +273,10 @@ def test_failed_transactions_are_written_to_a_csv_not_scanned_for_ingestion(
         "Date,Description,Amount\n"
         "01/11/2026,EFTPOS FAILTEST MERCHANT SYDNEY AU,-99.00\n"
     )
-    monkeypatch.setattr(
-        ingest, "infer_merchant_and_category",
-        lambda raw_description, household_id, is_real_data: (_ for _ in ()).throw(RuntimeError("boom")),
-    )
+    def _raise(descriptions, household_id, is_real_data, **_):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ingest, "infer_merchant_and_category_batch", _raise)
     failed_dir = tmp_path / "failed"
     monkeypatch.setattr(ingest, "FAILED_DIR", failed_dir)
 
@@ -281,8 +302,8 @@ def test_list_staged_files_returns_most_recent_first(tmp_path, monkeypatch, clea
         "01/11/2026,EFTPOS TEST MERCHANT SYDNEY AU,-42.50\n"
     )
     monkeypatch.setattr(
-        ingest, "infer_merchant_and_category",
-        lambda raw_description, household_id, is_real_data: {"merchant": "List Test Merchant", "category": "groceries"},
+        ingest, "infer_merchant_and_category_batch",
+        _batch_mock(lambda desc: {"merchant": "List Test Merchant", "category": "groceries"}),
     )
 
     ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
@@ -344,8 +365,8 @@ def test_real_bank_statement_same_file_reprocessed_does_not_duplicate(
     )
     merchant = f"Real Dup Test {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
-        ingest, "infer_merchant_and_category",
-        lambda raw_description, household_id, is_real_data: {"merchant": merchant, "category": "groceries"},
+        ingest, "infer_merchant_and_category_batch",
+        _batch_mock(lambda desc: {"merchant": merchant, "category": "groceries"}),
     )
     monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
 
@@ -373,8 +394,8 @@ def test_real_bank_statement_same_transaction_in_a_different_file_is_marked_dupl
     point of view."""
     merchant = f"Real Dup Test {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
-        ingest, "infer_merchant_and_category",
-        lambda raw_description, household_id, is_real_data: {"merchant": merchant, "category": "groceries"},
+        ingest, "infer_merchant_and_category_batch",
+        _batch_mock(lambda desc: {"merchant": merchant, "category": "groceries"}),
     )
     monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
 
@@ -413,7 +434,7 @@ def test_is_real_data_routes_to_local_model_never_cloud(monkeypatch):
     about, and would otherwise make a real embedding call."""
     cloud_calls = []
     local_calls = []
-    monkeypatch.setattr(ingest, "_find_similar_examples", lambda *args: "")
+    monkeypatch.setattr(ingest, "_find_similar_examples", lambda *args, **kwargs: "")
     monkeypatch.setattr(ingest, "_infer_via_cloud", lambda d, instructions: cloud_calls.append(d) or {})
     monkeypatch.setattr(ingest, "_infer_via_local_model", lambda d, instructions: local_calls.append(d) or {})
 

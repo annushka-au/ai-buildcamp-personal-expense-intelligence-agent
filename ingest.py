@@ -14,11 +14,13 @@ records one summary row per CSV (counts in `notes`, `expense_id` only set
 when exactly one transaction was written).
 """
 
+import atexit
 import csv
 import json
 import logging
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +28,7 @@ import httpx
 from dotenv import load_dotenv
 from openai import OpenAI
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 
 load_dotenv(override=True)
 
@@ -48,6 +51,41 @@ INGEST_BATCH_SIZE = int(os.getenv("INGEST_BATCH_SIZE", "300"))
 # past transactions (same household) to retrieve as grounding examples.
 SIMILAR_EXAMPLES_LIMIT = int(os.getenv("SIMILAR_EXAMPLES_LIMIT", "3"))
 
+# Merchant/category inference is the actual bottleneck for a large file -
+# one LLM call per transaction, strictly sequential, was the whole reason
+# a ~106KB real export took the better part of an hour. Works for both
+# flows (Ollama for real data, OpenAI for synthetic) since
+# infer_merchant_and_category_batch routes to either one internally - this
+# config applies above that split, not to one branch specifically.
+INGEST_CONCURRENCY = int(os.getenv("INGEST_CONCURRENCY", "4"))
+# How many unique descriptions go into ONE categorization call, not one
+# call each - confirmed live that a single local request has real fixed
+# overhead regardless of prompt size (8-20s for a trivial one-line prompt
+# under light concurrent load on a single GPU), so fewer, larger calls
+# beats many small concurrent ones. See
+# infer_merchant_and_category_batch/_merchant_category_batch_instructions.
+INGEST_CATEGORIZATION_BATCH_SIZE = int(os.getenv("INGEST_CATEGORIZATION_BATCH_SIZE", "10"))
+
+# A separate, pooled set of connections for the concurrent categorization
+# phase below - agent.py's db_connection is a single, module-level,
+# autocommit connection meant for one caller at a time; psycopg
+# connections aren't safe to share across threads. Lazily created (not at
+# import time), so importing ingest.py never opens a pool nobody uses.
+_db_pool = None
+
+
+def _get_db_pool():
+    global _db_pool
+    if _db_pool is None:
+        _db_pool = ConnectionPool(os.environ["DATABASE_URL"], min_size=1, max_size=INGEST_CONCURRENCY, open=True)
+        # Without this, interpreter shutdown races the pool's own worker
+        # threads trying to close their connections, producing a harmless
+        # but noisy "couldn't stop thread ... within 5.0 seconds" warning -
+        # confirmed live. atexit closes it deliberately, before that race
+        # can happen.
+        atexit.register(_db_pool.close)
+    return _db_pool
+
 logger = logging.getLogger(__name__)
 
 # Categories are discovered, not enumerated (see agent.py's
@@ -65,6 +103,32 @@ MERCHANT_CATEGORY_SCHEMA = {
         "category": {"type": "string"},
     },
     "required": ["merchant", "category"],
+    "additionalProperties": False,
+}
+
+# Batch variant - one call categorizes up to INGEST_CATEGORIZATION_BATCH_SIZE
+# unique descriptions at once instead of one call each. "index" ties each
+# result back to its line in the prompt (matching by the model's own
+# possibly-reworded merchant text back to the original description would
+# be unreliable; matching by an explicit index it was told to echo isn't).
+BATCH_MERCHANT_CATEGORY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "results": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "index": {"type": "integer"},
+                    "merchant": {"type": "string"},
+                    "category": {"type": "string"},
+                },
+                "required": ["index", "merchant", "category"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["results"],
     "additionalProperties": False,
 }
 
@@ -102,7 +166,7 @@ def _category_descriptions_block():
     return "\n".join(f"- {code}: {description}" for code, description in rows)
 
 
-def _find_similar_examples(raw_description, household_id, is_real_data):
+def _find_similar_examples(raw_description, household_id, is_real_data, conn=None):
     """RAG step: retrieves up to SIMILAR_EXAMPLES_LIMIT already-categorized
     transactions for this household whose text is closest (pgvector
     cosine distance) to this raw bank line, so the model has concrete
@@ -113,7 +177,15 @@ def _find_similar_examples(raw_description, household_id, is_real_data):
     guarantee as every other tool in this project. Returns "" on a cold
     start (table empty) or an embedding failure - this is a grounding
     nudge, not a hard dependency, so a failure here must never block
-    categorization itself."""
+    categorization itself.
+
+    `conn` defaults to the shared module-level db_connection (single
+    caller at a time, e.g. a direct/test call) - process_bank_statement's
+    concurrent categorization phase passes its own pooled connection
+    instead, since db_connection isn't safe to use from multiple threads
+    at once."""
+    if conn is None:
+        conn = db_connection
     table = "real_expenses" if is_real_data else "expenses"
     try:
         embedding = embed_text_local(raw_description) if is_real_data else embed_text(cloud_client, raw_description)
@@ -121,7 +193,7 @@ def _find_similar_examples(raw_description, household_id, is_real_data):
         logger.exception("Could not embed %r for similar-example retrieval - skipping", raw_description)
         return ""
 
-    with db_connection.cursor() as cur:
+    with conn.cursor() as cur:
         cur.execute(
             f"""
             SELECT merchant, category, description
@@ -153,13 +225,19 @@ def _find_similar_examples(raw_description, household_id, is_real_data):
     )
 
 
-def _merchant_category_instructions(similar_examples):
+def _merchant_category_instructions(similar_examples, category_block=None):
+    """`category_block` defaults to a fresh query (a direct/test call) -
+    process_bank_statement precomputes it once per batch instead of
+    re-querying the same, unchanging-within-one-run category_dictionary
+    contents for every single transaction."""
+    if category_block is None:
+        category_block = _category_descriptions_block()
     return (
         "Extract a clean merchant name and a category from a raw bank/card "
         "statement line. Strip transaction codes, store numbers, and "
         "city/state codes from the merchant name. Prefer one of these "
         "existing categories if it genuinely fits (not just loosely "
-        f"related - read each description):\n{_category_descriptions_block()}\n\n"
+        f"related - read each description):\n{category_block}\n\n"
         "If none of them genuinely fit, invent a short, clear, lowercase "
         "category name instead of forcing a bad fit - a new category is "
         "fine and will be added automatically."
@@ -176,7 +254,7 @@ def normalize_date(raw):
     raise ValueError(f"Unrecognized date format: {raw!r}")
 
 
-def infer_merchant_and_category(raw_description, household_id, is_real_data):
+def infer_merchant_and_category(raw_description, household_id, is_real_data, category_block=None, conn=None):
     """Turns a raw bank narrative (e.g. "EFTPOS WOOLWORTHS 2103 SYDNEY AU")
     into a clean merchant name and a best-guess category - lower confidence
     than a receipt's own itemized detail, since there's no receipt to check
@@ -192,9 +270,16 @@ def infer_merchant_and_category(raw_description, household_id, is_real_data):
     data must never reach a paid cloud LLM, so which branch runs is a
     hard-coded fact about the caller (which stage subfolder a file came
     from - see stage_scanner.py), not an option that could be left unset
-    and silently fall through to the cloud."""
-    similar_examples = _find_similar_examples(raw_description, household_id, is_real_data)
-    instructions = _merchant_category_instructions(similar_examples)
+    and silently fall through to the cloud.
+
+    category_block/conn are optional overrides for process_bank_statement's
+    concurrent categorization phase (a precomputed category block instead
+    of re-querying it per transaction, and a pooled connection instead of
+    the shared module-level one, which isn't safe across threads) - a
+    direct call (e.g. from a test) can omit both and gets the same
+    behavior as before."""
+    similar_examples = _find_similar_examples(raw_description, household_id, is_real_data, conn=conn)
+    instructions = _merchant_category_instructions(similar_examples, category_block=category_block)
     if is_real_data:
         return _infer_via_local_model(raw_description, instructions)
     return _infer_via_cloud(raw_description, instructions)
@@ -242,6 +327,119 @@ def _infer_via_local_model(raw_description, instructions):
     )
     response.raise_for_status()
     return json.loads(response.json()["message"]["content"])
+
+
+def _merchant_category_batch_instructions(category_block, items):
+    """`items`: list of (index, raw_description, similar_examples) tuples -
+    same per-item grounding _merchant_category_instructions already uses
+    for a single call, just numbered so the model's answers can be
+    matched back to the right line (see BATCH_MERCHANT_CATEGORY_SCHEMA)."""
+    numbered_block = "\n\n".join(
+        f'{index}. "{description}"{similar_examples}' for index, description, similar_examples in items
+    )
+    return (
+        "Extract a clean merchant name and a category for EACH of the "
+        "numbered raw bank/card statement lines below - they're "
+        "independent transactions, not related to each other. Strip "
+        "transaction codes, store numbers, and city/state codes from each "
+        "merchant name. Prefer one of these existing categories if it "
+        "genuinely fits a given line (not just loosely related - read "
+        f"each description on its own merits):\n{category_block}\n\n"
+        "If none of them genuinely fit a specific line, invent a short, "
+        "clear, lowercase category name for that line instead of forcing "
+        "a bad fit - a new category is fine and will be added "
+        "automatically.\n\n"
+        "Return exactly one result per line below, each with the SAME "
+        "\"index\" as its line, so answers match back to the right "
+        f"transaction:\n\n{numbered_block}"
+    )
+
+
+def _infer_batch_via_cloud(items, instructions):
+    response = cloud_client.chat.completions.create(
+        model=CLOUD_LLM_MODEL,
+        messages=[
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": "Categorize all of the above."},
+        ],
+        response_format={
+            "type": "json_schema",
+            "json_schema": {
+                "name": "merchant_category_batch",
+                "schema": BATCH_MERCHANT_CATEGORY_SCHEMA,
+                "strict": True,
+            },
+        },
+    )
+    return json.loads(response.choices[0].message.content)["results"]
+
+
+def _infer_batch_via_local_model(items, instructions):
+    """Same think=False reasoning as _infer_via_local_model - a batched
+    prompt is already longer, no reason to also pay qwen3's reasoning-mode
+    tax on top of that. Longer timeout than the single-item call - one
+    request now does the work of up to INGEST_CATEGORIZATION_BATCH_SIZE."""
+    response = httpx.post(
+        f"{OLLAMA_BASE_URL}/api/chat",
+        json={
+            "model": OLLAMA_MODEL,
+            "think": False,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": "Categorize all of the above."},
+            ],
+            "format": BATCH_MERCHANT_CATEGORY_SCHEMA,
+        },
+        timeout=180,
+    )
+    response.raise_for_status()
+    return json.loads(response.json()["message"]["content"])["results"]
+
+
+def infer_merchant_and_category_batch(descriptions, household_id, is_real_data, category_block=None, conn=None):
+    """Categorizes multiple raw descriptions in ONE LLM call instead of
+    one call each - the real lever for a large file's processing time,
+    more than concurrency alone: each request to a local single-GPU model
+    has real fixed overhead regardless of prompt size (confirmed live:
+    8-20s for a trivial single-line prompt under light concurrent load),
+    so fewer, larger calls beats many small concurrent ones. The RAG
+    similar-examples lookup (one embedding + pgvector read per
+    description - much cheaper than the categorization call itself) still
+    happens per-description, not batched, and is the caller's
+    responsibility to have already run concurrently before calling this
+    (see process_bank_statement).
+
+    `descriptions`: list of unique raw descriptions. Returns a dict
+    {description: {"merchant": ..., "category": ...}} - any index the
+    model didn't return a result for (a partial/malformed response) is
+    simply missing from the dict, same "treat it as not yet resolved"
+    contract infer_merchant_and_category's single-item form has via a
+    raised exception.
+
+    category_block/conn: same optional overrides as
+    infer_merchant_and_category - a precomputed category block and a
+    pooled connection for the per-description RAG lookup, so this is safe
+    to call from one of several concurrent worker threads."""
+    if category_block is None:
+        category_block = _category_descriptions_block()
+
+    items = [
+        (i, desc, _find_similar_examples(desc, household_id, is_real_data, conn=conn))
+        for i, desc in enumerate(descriptions)
+    ]
+    instructions = _merchant_category_batch_instructions(category_block, items)
+
+    if is_real_data:
+        results = _infer_batch_via_local_model(items, instructions)
+    else:
+        results = _infer_batch_via_cloud(items, instructions)
+
+    by_index = {r["index"]: r for r in results if 0 <= r.get("index", -1) < len(descriptions)}
+    return {
+        descriptions[i]: {"merchant": r["merchant"], "category": r["category"]}
+        for i, r in by_index.items()
+    }
 
 
 def _already_staged(household_id, file_name):
@@ -372,6 +570,66 @@ def process_bank_statement(household_id, path, is_real_data):
     for batch_num, batch in enumerate(batches, start=1):
         batch_written = batch_duplicates = batch_failed = 0
 
+        # Phase 1 (parallel, no DB writes): resolve merchant/category for
+        # every unique, non-transfer description in this batch - sharing
+        # the exact same raw description (recurring charges, repeat
+        # merchant visits) reuses one result instead of asking the model
+        # the same question twice. Chunked into groups of
+        # INGEST_CATEGORIZATION_BATCH_SIZE, one LLM call per chunk (not
+        # one call per description) - confirmed live that a single local
+        # request has real fixed overhead regardless of prompt size
+        # (8-20s for a trivial one-line prompt under light concurrent
+        # load), so fewer, larger calls beats many small concurrent ones
+        # on a single-GPU setup. Chunks still run concurrently across
+        # INGEST_CONCURRENCY worker threads - each worker gets its own
+        # pooled DB connection for the RAG lookups inside
+        # infer_merchant_and_category_batch; the module-level
+        # db_connection used below for duplicate-check/write isn't safe
+        # to share across threads.
+        category_block = _category_descriptions_block()
+        unique_descriptions = list({txn["description"] for txn in batch if not txn.get("is_transfer")})
+        inferred_by_description = {}
+        failed_descriptions = {}
+        if unique_descriptions:
+            pool = _get_db_pool()
+            chunks = [
+                unique_descriptions[i:i + INGEST_CATEGORIZATION_BATCH_SIZE]
+                for i in range(0, len(unique_descriptions), INGEST_CATEGORIZATION_BATCH_SIZE)
+            ]
+
+            def _resolve_chunk(chunk):
+                with pool.connection() as conn:
+                    return infer_merchant_and_category_batch(
+                        chunk, household_id, is_real_data, category_block=category_block, conn=conn,
+                    )
+
+            with ThreadPoolExecutor(max_workers=INGEST_CONCURRENCY) as executor:
+                futures = {executor.submit(_resolve_chunk, chunk): chunk for chunk in chunks}
+                for future in as_completed(futures):
+                    chunk = futures[future]
+                    try:
+                        chunk_results = future.result()
+                    except Exception as exc:
+                        # Whole chunk failed (e.g. a malformed response) -
+                        # every description in it falls back to the
+                        # per-transaction failure path below, each with
+                        # this same real error message.
+                        for desc in chunk:
+                            failed_descriptions[desc] = exc
+                        continue
+                    inferred_by_description.update(chunk_results)
+                    for desc in chunk:
+                        if desc not in chunk_results:
+                            # Model didn't return every index it was asked
+                            # for - treat the missing ones as a failure
+                            # too, not a silent skip.
+                            failed_descriptions[desc] = RuntimeError(
+                                f"No categorization result returned for: {desc!r}"
+                            )
+
+        # Phase 2 (sequential): duplicate-check + write, same as before -
+        # db_connection (autocommit, module-level) is a single caller at a
+        # time, so this part stays single-threaded.
         for txn in batch:
             try:
                 date = normalize_date(txn["date"])
@@ -385,7 +643,9 @@ def process_bank_statement(household_id, path, is_real_data):
                     merchant = txn["description"][:100]
                     category = "transfer"
                 else:
-                    inferred = infer_merchant_and_category(txn["description"], household_id, is_real_data)
+                    if txn["description"] in failed_descriptions:
+                        raise failed_descriptions[txn["description"]]
+                    inferred = inferred_by_description[txn["description"]]
                     merchant = inferred["merchant"]
                     category = inferred["category"]
 

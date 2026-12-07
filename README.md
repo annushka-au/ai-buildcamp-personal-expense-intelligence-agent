@@ -1,6 +1,9 @@
-# Personal Expense Intelligence Agent
+# Household HQ
 
-An AI Engineering Buildcamp capstone project.
+An AI Engineering Buildcamp capstone project (repo name:
+`ai-buildcamp-personal-expense-intelligence-agent` - the project itself
+is branded "Household HQ" throughout the actual app; the repo/submission
+name is unchanged on purpose).
 
 ## The Problem
 
@@ -1026,6 +1029,41 @@ columns `date,description,amount,account,error`) - a directory
 new file to ingest on the next run. Confirmed live: a 5-transaction file
 with `INGEST_BATCH_SIZE=2` produced 3 progress notifications (2, 2, 1)
 and one simulated failure landed correctly in the `.failed.csv`.
+
+**Categorization is batched and concurrent, not one LLM call at a time.**
+The real bottleneck for a large file was never parsing or writing - it
+was `infer_merchant_and_category`, one LLM call per transaction, strictly
+sequential. Two separate things changed this, confirmed live to both
+matter independently:
+
+- **Deduplication.** Every *unique* raw description (excluding transfers)
+  in a batch is resolved once - transactions sharing the exact same
+  description (recurring charges, repeat merchant visits) reuse that one
+  result instead of asking the model the same question again. Verified
+  live: a 20-transaction file with 4 unique merchants made exactly 4
+  categorization calls, not 20 (confirmed by counting real LLM calls, not
+  inferred from timing).
+- **Batching.** Unique descriptions are grouped into chunks of
+  `INGEST_CATEGORIZATION_BATCH_SIZE` (default 10) and categorized in ONE
+  call per chunk (`infer_merchant_and_category_batch`), not one call per
+  description - `BATCH_MERCHANT_CATEGORY_SCHEMA`'s `index` field ties
+  each result back to its line. This turned out to matter *more* than
+  concurrency alone: measured directly against this project's own local
+  Ollama server, a single trivial one-line prompt took 8-20 seconds
+  under light concurrent load - real per-request overhead on a
+  single-GPU setup, independent of prompt size - so fewer, larger calls
+  beats many small concurrent ones.
+
+Chunks still run concurrently across `INGEST_CONCURRENCY` worker threads
+(default 4) - each worker gets its own connection from a small
+`psycopg_pool.ConnectionPool` for the RAG similar-examples lookup inside
+each chunk (`agent.py`'s single module-level `db_connection` isn't safe
+to share across threads), so the duplicate-check-and-write step right
+after stays sequential on that connection, unchanged. Works for both
+flows (local Ollama for real data, cloud OpenAI for synthetic) since this
+sits above where `infer_merchant_and_category_batch` routes between them.
+96 tests still pass, including every one that monkeypatches
+`infer_merchant_and_category_batch` directly with a synthetic response.
 
 **Multi-account/card exports.** `bank_statement.py` also captures an
 account/card column when the export has one (`Bank Account`, `Account`,
