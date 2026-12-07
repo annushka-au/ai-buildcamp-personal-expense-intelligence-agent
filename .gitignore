@@ -18,3 +18,8 @@ data/stage/bank_statements/synthetic/*
 !data/stage/bank_statements/synthetic/.gitkeep
 data/stage/receipts/*
 !data/stage/receipts/.gitkeep
+
+# Failed-transaction CSVs (ingest.py's FAILED_DIR) can contain real
+# transaction data (date/description/amount/account) - never committed,
+# same reasoning as the stage folders above.
+data/stage/failed/

@@ -257,6 +257,99 @@ def test_destination_table_is_set_even_with_multiple_transactions(
             cur.execute("DELETE FROM real_expenses WHERE merchant = ANY(%s)", (merchant_names,))
 
 
+def test_account_column_is_captured_and_written(tmp_path, monkeypatch, cleanup_staged):
+    file_name = f"test-statement-{uuid.uuid4().hex[:8]}.csv"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text(
+        "Bank Account,Date,Narrative,Debit Amount\n"
+        "Everyday Account,01/11/2026,EFTPOS TEST MERCHANT SYDNEY AU,42.50\n"
+    )
+    merchant_name = f"Test Merchant {uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(
+        ingest, "infer_merchant_and_category",
+        lambda raw_description, is_real_data: {"merchant": merchant_name, "category": "groceries"},
+    )
+
+    ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT account FROM expenses WHERE merchant = %s", (merchant_name,))
+        assert cur.fetchone()[0] == "Everyday Account"
+
+
+def test_large_file_is_processed_in_batches_with_progress_notifications(
+    tmp_path, monkeypatch, cleanup_staged
+):
+    """INGEST_BATCH_SIZE (lowered here for a fast test) splits one file's
+    transactions into multiple notify_batch_processed calls, so a long
+    real-data run gives progress visibility instead of silence until the
+    very end."""
+    monkeypatch.setattr(ingest, "INGEST_BATCH_SIZE", 2)
+
+    file_name = f"test-statement-{uuid.uuid4().hex[:8]}.csv"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    merchant_names = [f"Batch Test Merchant {uuid.uuid4().hex[:8]}" for _ in range(5)]
+    rows = "\n".join(
+        f"{i + 1:02d}/11/2026,EFTPOS MERCHANT{i} SYDNEY AU,-{10 + i}.00" for i in range(5)
+    )
+    path.write_text("Date,Description,Amount\n" + rows + "\n")
+
+    calls = iter(merchant_names)
+    monkeypatch.setattr(
+        ingest, "infer_merchant_and_category",
+        lambda raw_description, is_real_data: {"merchant": next(calls), "category": "groceries"},
+    )
+    batch_calls = []
+    monkeypatch.setattr(
+        ingest, "notify_batch_processed",
+        lambda *args: batch_calls.append(args),
+    )
+
+    ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
+
+    try:
+        # 5 transactions / batch size 2 -> 3 batches (2, 2, 1)
+        assert len(batch_calls) == 3
+        assert [c[2] for c in batch_calls] == [1, 2, 3]  # batch_num
+        assert [c[3] for c in batch_calls] == [3, 3, 3]  # total_batches
+        assert [c[4] for c in batch_calls] == [2, 2, 1]  # written per batch
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute("DELETE FROM expenses WHERE merchant = ANY(%s)", (merchant_names,))
+
+
+def test_failed_transactions_are_written_to_a_csv_not_scanned_for_ingestion(
+    tmp_path, monkeypatch, cleanup_staged
+):
+    file_name = f"test-statement-{uuid.uuid4().hex[:8]}.csv"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text(
+        "Date,Description,Amount\n"
+        "01/11/2026,EFTPOS FAILTEST MERCHANT SYDNEY AU,-99.00\n"
+    )
+    monkeypatch.setattr(
+        ingest, "infer_merchant_and_category",
+        lambda raw_description, is_real_data: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    failed_dir = tmp_path / "failed"
+    monkeypatch.setattr(ingest, "FAILED_DIR", failed_dir)
+
+    ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
+
+    out_path = failed_dir / f"{file_name}.failed.csv"
+    assert out_path.exists()
+    content = out_path.read_text()
+    assert "FAILTEST MERCHANT" in content
+    assert "boom" in content
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT result FROM staged_files WHERE file_name = %s", (file_name,))
+        assert cur.fetchone()[0] == "needs_human_review"
+
+
 def test_list_staged_files_returns_most_recent_first(tmp_path, monkeypatch, cleanup_staged):
     file_name = f"test-statement-{uuid.uuid4().hex[:8]}.csv"
     cleanup_staged.append(file_name)

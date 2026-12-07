@@ -78,7 +78,7 @@ if available_months:
     st.caption(f"{len(month_transactions)} transaction(s), ${month_total:,.2f} total")
     if month_transactions:
         transactions_df = pd.DataFrame(month_transactions)[
-            ["date", "merchant", "category", "description", "total"]
+            ["date", "merchant", "category", "description", "total", "account"]
         ].rename(columns=lambda c: c.capitalize())
         st.dataframe(transactions_df, hide_index=True)
         st.download_button(

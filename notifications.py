@@ -82,3 +82,17 @@ def notify_file_processed(file_name, household_id, result, notes):
         f"Result: {result}\n\n"
         f"{notes or '(no further detail)'}",
     )
+
+
+def notify_batch_processed(file_name, household_id, batch_num, total_batches, written, duplicates, failed):
+    """Progress update for a large bank-statement CSV (see ingest.py's
+    INGEST_BATCH_SIZE) - one per batch, so a long run (e.g. 1700+
+    transactions) gives visibility along the way instead of one email
+    at the very end."""
+    send_email(
+        f"[Expense Agent] {file_name}: batch {batch_num}/{total_batches} done",
+        f"File: {file_name}\n"
+        f"Household: {household_id}\n"
+        f"Batch {batch_num} of {total_batches}: "
+        f"{written} written, {duplicates} duplicate(s), {failed} failed.",
+    )

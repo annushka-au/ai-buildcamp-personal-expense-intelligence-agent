@@ -32,3 +32,24 @@ def test_preserves_raw_description_and_date(tmp_path):
     assert woolworths["date"] == "03/08/2026"
     assert woolworths["description"] == "EFTPOS WOOLWORTHS 2103 SYDNEY AU"
     assert woolworths["amount"] == 45.20
+
+
+def test_account_is_none_when_the_export_has_no_account_column(tmp_path):
+    transactions = parse_bank_statement_csv(_write_sample_csv(tmp_path))
+
+    assert all(t["account"] is None for t in transactions)
+
+
+def test_captures_account_column_when_present(tmp_path):
+    path = tmp_path / "multi_account.csv"
+    path.write_text(
+        "Bank Account,Date,Narrative,Debit Amount,Credit Amount\n"
+        "Everyday Account,03/08/2026,EFTPOS WOOLWORTHS 2103 SYDNEY AU,45.20,\n"
+        "Credit Card,04/08/2026,UBER *TRIP HELP.UBER.COM,18.50,\n"
+    )
+
+    transactions = parse_bank_statement_csv(path)
+
+    accounts = {t["description"]: t["account"] for t in transactions}
+    assert accounts["EFTPOS WOOLWORTHS 2103 SYDNEY AU"] == "Everyday Account"
+    assert accounts["UBER *TRIP HELP.UBER.COM"] == "Credit Card"

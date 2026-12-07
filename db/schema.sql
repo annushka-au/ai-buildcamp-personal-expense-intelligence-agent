@@ -192,3 +192,14 @@ ALTER TABLE budgets DROP CONSTRAINT IF EXISTS budgets_category_check;
 ALTER TABLE budgets DROP CONSTRAINT IF EXISTS budgets_category_fkey;
 ALTER TABLE budgets ADD CONSTRAINT budgets_category_fkey
     FOREIGN KEY (category) REFERENCES category_dictionary(code);
+
+-- ---------------------------------------------------------------------
+-- account: which bank account/card a transaction came from, for
+-- households with more than one feeding into the same export or stage
+-- folder (bank_statement.py's ACCOUNT_COLUMNS). Nullable - a receipt or
+-- an export with no account column simply has no value here, not an
+-- error.
+-- ---------------------------------------------------------------------
+
+ALTER TABLE expenses      ADD COLUMN IF NOT EXISTS account VARCHAR(100);
+ALTER TABLE real_expenses ADD COLUMN IF NOT EXISTS account VARCHAR(100);

@@ -99,6 +99,7 @@ def _row_to_record(row):
         "category": row["category"],
         "description": row["description"],
         "total": float(row["total"]),
+        "account": row["account"],
     }
 
 
@@ -193,7 +194,7 @@ def find_anomalies(household_id, threshold_multiplier=3, is_real_data=False):
     table = EXPENSE_TABLES[is_real_data]
     with db_connection.cursor(row_factory=dict_row) as cur:
         cur.execute(
-            f"SELECT id, date, merchant, category, description, total FROM {table} WHERE household_id = %s",
+            f"SELECT id, date, merchant, category, description, total, account FROM {table} WHERE household_id = %s",
             (household_id,),
         )
         rows = [_row_to_record(r) for r in cur.fetchall()]
@@ -258,7 +259,7 @@ def search_expenses(household_id, query, is_real_data=False):
     with db_connection.cursor(row_factory=dict_row) as cur:
         cur.execute(
             f"""
-            SELECT id, date, merchant, category, description, total
+            SELECT id, date, merchant, category, description, total, account
             FROM {table}
             WHERE household_id = %(household_id)s
             ORDER BY
@@ -304,7 +305,7 @@ def query_expenses(household_id, filters=None, group_by=None, aggregate=None, is
     if not group_by and not aggregate:
         with db_connection.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                f"SELECT id, date, merchant, category, description, total "
+                f"SELECT id, date, merchant, category, description, total, account "
                 f"FROM {table} {where_sql} ORDER BY date",
                 params,
             )
@@ -347,13 +348,13 @@ def find_recurring_charges(
     with db_connection.cursor(row_factory=dict_row) as cur:
         if category:
             cur.execute(
-                f"SELECT id, date, merchant, category, description, total "
+                f"SELECT id, date, merchant, category, description, total, account "
                 f"FROM {table} WHERE household_id = %s AND LOWER(category) = LOWER(%s)",
                 (household_id, category),
             )
         else:
             cur.execute(
-                f"SELECT id, date, merchant, category, description, total "
+                f"SELECT id, date, merchant, category, description, total, account "
                 f"FROM {table} WHERE household_id = %s",
                 (household_id,),
             )
@@ -434,7 +435,7 @@ def check_duplicate_expense(household_id, merchant, date, total, is_real_data=Fa
     with db_connection.cursor(row_factory=dict_row) as cur:
         cur.execute(
             f"""
-            SELECT id, date, merchant, category, description, total
+            SELECT id, date, merchant, category, description, total, account
             FROM {table}
             WHERE household_id = %s
                 AND LOWER(merchant) = LOWER(%s) AND date = %s::date AND abs(total - %s) < 0.01
@@ -450,7 +451,7 @@ def check_duplicate_expense(household_id, merchant, date, total, is_real_data=Fa
 
 def write_expense_record(
     household_id, id, date, merchant, category, description, total,
-    source_type="receipt", is_real_data=False,
+    source_type="receipt", is_real_data=False, account=None,
 ):
     """Persists a structured expense record extracted from a document.
 
@@ -492,10 +493,10 @@ def write_expense_record(
 
         cur.execute(
             f"""
-            INSERT INTO {table} (id, date, merchant, category, description, total, source_type, embedding, household_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO {table} (id, date, merchant, category, description, total, source_type, embedding, household_id, account)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (id, date, merchant, category, description, total, source_type, embedding, household_id),
+            (id, date, merchant, category, description, total, source_type, embedding, household_id, account),
         )
 
     return {"id": id, "status": "stored"}

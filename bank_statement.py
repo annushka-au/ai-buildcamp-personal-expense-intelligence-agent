@@ -25,6 +25,10 @@ DESCRIPTION_COLUMNS = {"description", "narrative", "details", "transaction detai
 AMOUNT_COLUMNS = {"amount", "value"}
 DEBIT_COLUMNS = {"debit", "debit amount", "withdrawal"}
 CREDIT_COLUMNS = {"credit", "credit amount", "deposit"}
+# Optional - which account/card a row came from, for households with more
+# than one account/card feeding into the same export or the same stage
+# folder. None (not an error) if the export doesn't have one.
+ACCOUNT_COLUMNS = {"bank account", "account", "account number", "account name", "card"}
 
 
 def _find_column(headers: dict[str, str], candidates: set[str]) -> str | None:
@@ -35,7 +39,9 @@ def parse_bank_statement_csv(file_path) -> list[dict]:
     """Parse a bank statement CSV into raw spending transactions.
 
     Each returned dict has: date (str, exactly as written in the file),
-    description (str, raw bank narrative), amount (float, positive).
+    description (str, raw bank narrative), amount (float, positive),
+    account (str or None - whichever account/card column the export has,
+    if any).
 
     Raises ValueError if the date/description columns can't be found -
     fails loudly rather than silently returning nothing, since that
@@ -52,6 +58,7 @@ def parse_bank_statement_csv(file_path) -> list[dict]:
         amount_col = _find_column(headers, AMOUNT_COLUMNS)
         debit_col = _find_column(headers, DEBIT_COLUMNS)
         credit_col = _find_column(headers, CREDIT_COLUMNS)
+        account_col = _find_column(headers, ACCOUNT_COLUMNS)
 
         if not date_col or not desc_col:
             raise ValueError(
@@ -69,6 +76,7 @@ def parse_bank_statement_csv(file_path) -> list[dict]:
                 "date": row[date_col].strip(),
                 "description": row[desc_col].strip(),
                 "amount": amount,
+                "account": row[account_col].strip() if account_col else None,
             })
 
     return transactions

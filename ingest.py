@@ -14,11 +14,13 @@ per CSV (counts in `notes`, `expense_id` only set when exactly one
 transaction was written).
 """
 
+import csv
 import json
 import logging
 import os
 import uuid
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
@@ -29,9 +31,19 @@ load_dotenv(override=True)
 
 from agent import check_duplicate_expense, db_connection, write_expense_record
 from bank_statement import parse_bank_statement_csv
-from notifications import notify_file_arrived, notify_file_processed
+from notifications import notify_batch_processed, notify_file_arrived, notify_file_processed
 from receipt_extraction import extract_and_validate_receipt
 from stage_scanner import scan_all_stage_folders
+
+BASE_DIR = Path(__file__).resolve().parent
+# Deliberately NOT one of stage_scanner.py's scanned folders - a failed-
+# transactions CSV written here must never be picked up as a new file to
+# ingest on the next run.
+FAILED_DIR = Path(os.getenv("STAGE_FAILED_DIR", BASE_DIR / "data" / "stage" / "failed"))
+# A large real export (e.g. 1700+ transactions) processed one-by-one with
+# no feedback until the very end gives no progress visibility and, if
+# interrupted, no record of which already-attempted transactions failed.
+INGEST_BATCH_SIZE = int(os.getenv("INGEST_BATCH_SIZE", "300"))
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +268,26 @@ def process_receipt(household_id, path):
     _finish_staging(staged_id, "success", destination_table="expenses", expense_id=expense_id)
 
 
+def _write_failed_transactions(file_name, failed_rows):
+    """Appends failed transactions (with the error that stopped each one)
+    to FAILED_DIR/<file_name>.failed.csv - a dedicated directory
+    stage_scanner.py never scans, so this output is never mistaken for a
+    new file to ingest. One file per original CSV, appended to (not
+    overwritten), so re-running a file that still has some failures
+    doesn't lose earlier ones."""
+    if not failed_rows:
+        return
+    FAILED_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = FAILED_DIR / f"{file_name}.failed.csv"
+    write_header = not out_path.exists()
+    with open(out_path, "a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["date", "description", "amount", "account", "error"])
+        if write_header:
+            writer.writeheader()
+        writer.writerows(failed_rows)
+    logger.warning("%d failed transaction(s) from %s written to %s", len(failed_rows), file_name, out_path)
+
+
 def process_bank_statement(household_id, path, is_real_data):
     file_name = path.name
     if _already_staged(household_id, file_name):
@@ -276,32 +308,55 @@ def process_bank_statement(household_id, path, is_real_data):
 
     written, duplicates, failed = 0, 0, 0
     last_expense_id = None
+    failed_rows = []
 
-    for txn in transactions:
-        try:
-            date = normalize_date(txn["date"])
-            inferred = infer_merchant_and_category(txn["description"], is_real_data)
-            merchant = inferred["merchant"]
-            category = inferred["category"]
+    batches = [
+        transactions[i:i + INGEST_BATCH_SIZE] for i in range(0, len(transactions), INGEST_BATCH_SIZE)
+    ]
+    total_batches = len(batches) or 1
 
-            dup = check_duplicate_expense(
-                household_id, merchant, date, txn["amount"], is_real_data=is_real_data,
+    for batch_num, batch in enumerate(batches, start=1):
+        batch_written = batch_duplicates = batch_failed = 0
+
+        for txn in batch:
+            try:
+                date = normalize_date(txn["date"])
+                inferred = infer_merchant_and_category(txn["description"], is_real_data)
+                merchant = inferred["merchant"]
+                category = inferred["category"]
+
+                dup = check_duplicate_expense(
+                    household_id, merchant, date, txn["amount"], is_real_data=is_real_data,
+                )
+                if dup["is_duplicate"]:
+                    duplicates += 1
+                    batch_duplicates += 1
+                    continue
+
+                expense_id = f"bank-{uuid.uuid4().hex[:8]}"
+                write_expense_record(
+                    household_id, expense_id, date, merchant, category, txn["description"], txn["amount"],
+                    source_type="bank_statement", is_real_data=is_real_data, account=txn.get("account"),
+                )
+                written += 1
+                batch_written += 1
+                last_expense_id = expense_id
+            except Exception as exc:
+                logger.exception("Could not process a transaction from %s", file_name)
+                failed += 1
+                batch_failed += 1
+                failed_rows.append({
+                    "date": txn.get("date"), "description": txn.get("description"),
+                    "amount": txn.get("amount"), "account": txn.get("account"), "error": str(exc),
+                })
+
+        if len(batches) > 1:
+            notify_batch_processed(
+                file_name, household_id, batch_num, total_batches,
+                batch_written, batch_duplicates, batch_failed,
             )
-            if dup["is_duplicate"]:
-                duplicates += 1
-                continue
 
-            expense_id = f"bank-{uuid.uuid4().hex[:8]}"
-            write_expense_record(
-                household_id, expense_id, date, merchant, category, txn["description"], txn["amount"],
-                source_type="bank_statement", is_real_data=is_real_data,
-            )
-            written += 1
-            last_expense_id = expense_id
-        except Exception:
-            logger.exception("Could not process a transaction from %s", file_name)
-            failed += 1
-            continue
+    _write_failed_transactions(file_name, failed_rows)
 
     if written:
         result = "success"
