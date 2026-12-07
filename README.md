@@ -137,11 +137,27 @@ dashboard also has an **Export PDF report** button that snapshots the
 whole dashboard into a single-page PDF (`html2canvas-pro` + `jsPDF`,
 lazy-loaded only when clicked - see "API + React frontend" below).
 
-Every interaction is automatically traced in Logfire - `agent.py` is
-instrumented with `logfire.instrument_openai()` plus a span per session and
-per tool call, so each question's full LLM calls, tool calls, and token
-usage/cost are visible in your Logfire dashboard with no extra setup in the
-app itself.
+Every interaction is automatically traced in Logfire, with no extra setup
+in the app itself beyond the `LOGFIRE_TOKEN` from "Setup" above. What gets
+logged, specifically:
+
+- `logfire.instrument_openai()` auto-captures every raw LLM call (prompt,
+  response, token usage) for both the cloud and local client.
+- One `agent_session` span per question (`question`, `household_id`,
+  `is_real_data`) wraps the whole tool-calling loop; a nested `tool_call`
+  span wraps each individual tool dispatch (`name`, `args`).
+- A `session_cost` log event (`model`, `input_tokens`, `output_tokens`,
+  `cost_usd`) fires once the agent produces its final answer.
+- A `blocked_by_injection_guardrail` warning fires whenever
+  `detect_prompt_injection` rejects a question before it reaches the model.
+
+To see any of this: sign up at logfire.pydantic.dev, create a project, and
+either put its write token in `.env`'s `LOGFIRE_TOKEN` or run
+`uv run logfire auth` locally. Either way, every run also prints a
+"Logfire project URL: ..." line straight to your terminal - open it to land
+in that project's Live view, where you can filter by span name
+(`agent_session`, `tool_call`, `session_cost`) to see exactly what any
+question actually did, with its real token counts and dollar cost.
 
 ### Optional: run it locally with Ollama (free, no OpenAI API calls)
 
@@ -313,8 +329,8 @@ locally.
 
 Required repository secret: **`OPENAI_API_KEY`** (Settings → Secrets and
 variables → Actions) - most tests make real OpenAI calls (agent behavior,
-the LLM judge, live vision extraction), matching this project's own
-testing philosophy rather than mocking the model. No `LOGFIRE_TOKEN`
+the LLM judge, embeddings), matching this project's own testing philosophy
+rather than mocking the model. No `LOGFIRE_TOKEN`
 secret is needed: CI sets `LOGFIRE_SEND_TO_LOGFIRE=false`, which lets
 `logfire.configure()` succeed without a token - there's no reason to send
 CI noise to a personal Logfire project.
@@ -985,10 +1001,10 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 | Agents and LLM | 3/3 | A real tool-calling loop (`run_agent_traced`, up to 8 iterations), not one prompt-and-answer call - see "Agents and LLM" above. Four documented tools, each with a narrow job (`search_expenses`, `query_expenses`, `get_top_expenses`, `find_recurring_charges`), explicit tool-selection rules in `AGENT_INSTRUCTIONS`, and every call/result traced in Logfire and shown in the UI. Which LLM runs is decided in code (`is_real_data`), never exposed to the model - real data's reasoning and every tool's embeddings stay local (Ollama/Qwen3); demo data uses a configurable cloud LLM. |
 | Testing | 2/2 | Both kinds, both documented under "Testing" above: 89 fast **unit tests** across `tests/` (bank-statement parsing, stage scanning, ingestion orchestration, guardrails, multi-household isolation, dashboard color helpers, demo-data reset, retrieval metrics, email notifications) runnable with one command, `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"); plus a live **LLM-judge test** (`tests/judge.py`'s `assert_criteria`, exercised by `tests/test_judge.py`) that asks a judge model to grade the agent's real answer and tool-call trace against natural-language criteria, documented with the exact command (`uv run pytest -v -s tests/test_judge.py`), its actual passing output, and the fact that it always runs against OpenAI (`gpt-4o-mini` is hardcoded in the judge, not switched by `LLM_PROVIDER`). A session-scoped `conftest.py` fixture self-seeds the demo dataset if the table is empty, so the suite needs no manual setup on a fresh database. |
 | Evaluation | 3/3 | LLM-based evaluation against a ground-truth dataset (`evals/scenarios.csv`'s 52 hand-designed questions, manually labeled good/bad in `evals/label_review.csv`, graded by an LLM judge in `evals/judge.py`), AND genuinely used to tune the agent for this submission - not just run once. Re-running the suite against the current (upload-free, Postgres-backed) agent surfaced a real bug the judge caught in the project's own flagship scenario: a cross-transaction date hallucination (the Bunnings washing machine purchase shown as September 21, borrowed from a different same-category transaction that really happened then, instead of its own September 14). Fixed with a new field-matching rule in `AGENT_INSTRUCTIONS`, verified with 3 manual re-runs plus a full 52-scenario re-run (41 good / 11 bad, that scenario now judges good, the false positive it caused gone). A separate judge-prompt tuning attempt is reported with an honestly mixed result (2 regressions vs. 1 gain) rather than hidden - see "Evaluation (Week 6)" above for the full before/after. |
-| Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
+| Monitoring | 2/2 | Logs are collected (Logfire: auto-instrumented OpenAI calls, an `agent_session` span per question, a nested `tool_call` span per tool dispatch, a `session_cost` event with real token counts and USD cost, a `blocked_by_injection_guardrail` warning) and displayed in a real dashboard (Logfire's hosted Live view) - "Try the Agent" above spells out what's logged and exactly how to sign up and open your project's dashboard (the terminal prints a direct "Logfire project URL" every run). |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
 
-**Self-assessed so far: 12/12** on the criteria scored against above (this
+**Self-assessed so far: 14/14** on the criteria scored against above (this
 table is being reconciled against a newer, more granular rubric - up to
 18 core points across more, smaller criteria - a row at a time; the
 total below will be corrected once every criterion has been re-scored
