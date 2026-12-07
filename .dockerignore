@@ -12,8 +12,6 @@ __pycache__
 # Real personal files - never baked into an image, same intent as .gitignore.
 data/stage/bank_statements/*
 !data/stage/bank_statements/.gitkeep
-data/stage/receipts/*
-!data/stage/receipts/.gitkeep
 
 # Not part of the runtime image - tests run via CI/uv directly, the
 # frontend is its own Node-based service, notebooks/evals are dev-only.

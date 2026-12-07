@@ -47,6 +47,18 @@ services:
       # bridge gateway, not from 127.0.0.1. 172.16.0.0/12 covers Docker's
       # default bridge networks only - still not "any external network".
       ALLOWED_NETWORKS: 127.0.0.1/32,::1/128,172.16.0.0/12
+      # "localhost" inside a container means the container itself, not the
+      # host - real-data mode (agent.py's local_chat_client) and local
+      # embeddings (embeddings.py) need this to reach an Ollama server
+      # actually running on the host machine. Requires Ollama running on
+      # the host (brew install ollama; see README's "Local-only processing
+      # for real bank data") - Ollama itself is not containerized here.
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+    extra_hosts:
+      # host.docker.internal resolves automatically on Docker Desktop
+      # (macOS/Windows); on Linux (plain Docker Engine) it needs this
+      # explicit mapping to the host gateway.
+      - "host.docker.internal:host-gateway"
     ports:
       - "8000:8000"
     volumes:
@@ -61,6 +73,9 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/expense_agent
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8501:8501"
     volumes:

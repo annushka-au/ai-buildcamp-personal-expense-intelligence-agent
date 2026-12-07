@@ -391,38 +391,48 @@ React app:
 ## Docker
 
 The whole stack (Postgres+pgvector, the API, the Streamlit app, the React
-frontend) runs via `docker-compose.yml` - no local PostgreSQL/pgvector
-build required.
+frontend, a local SMTP catcher) runs via `docker-compose.yml` - no local
+PostgreSQL/pgvector build required.
 
 1. Copy `.env` as usual (`cp .env.example .env`, fill in your API keys) -
    `docker-compose.yml` reads it via `env_file`.
-2. Build and start the database + API:
+2. Start everything with **one command**:
 
-       docker compose up -d db api
+       docker compose up -d
 
-   `db` uses the official `pgvector/pgvector:pg17` image (pgvector
-   preinstalled, no source build) and auto-applies `db/schema.sql` then
-   `db/staging.sql` on first start, via Postgres's own
-   `docker-entrypoint-initdb.d` mechanism.
-3. Seed the (empty, on a fresh volume) `expenses` table - a one-off,
-   real-OpenAI-embeddings step, not part of the default `up`:
+   This brings up `db` (official `pgvector/pgvector:pg17` image, pgvector
+   preinstalled - auto-applies `db/schema.sql` then `db/staging.sql` on
+   first start via Postgres's own `docker-entrypoint-initdb.d`
+   mechanism), `api` (`:8000`), `app` (Streamlit, `:8501`), `frontend`
+   (React, `:5173`), and `mailpit` (`:8025`) together - verified live:
+   all five containers reach `Running`/`Healthy` with no errors in any
+   service's logs, and `curl localhost:8000/dashboard?household_id=...`
+   responds correctly against the freshly-initialized (still empty)
+   schema.
+3. Seed demo data - a deliberately separate, one-off step (real
+   OpenAI-embeddings calls, not something that should silently re-run
+   and re-bill every `up`), **not** part of the command above:
 
        docker compose --profile seed run --rm seed
 
+   Verified live: `Seeded 25 records... Seeded 15 records... Done - 40
+   records total across 2 households`, and the same `/dashboard` curl
+   above then returns real category/month data.
 4. Try it:
 
        curl "http://localhost:8000/dashboard?household_id=household-1"
        curl -X POST http://localhost:8000/chat -H "Content-Type: application/json" \
          -d '{"question": "How much did I spend on groceries in September?", "household_id": "household-1"}'
 
-5. Optionally, the Streamlit app and the React frontend too:
+   Or just open `http://localhost:8501` (Streamlit) or
+   `http://localhost:5173` (React) in a browser - both are already
+   running from step 2.
 
-       docker compose up -d app        # http://localhost:8501
-       docker compose up -d frontend   # http://localhost:5173
-
-`docker compose down` stops everything; add `-v` to also drop the
-Postgres volume (the next `up` will re-run the schema init scripts against
-an empty database).
+Need only a subset while iterating (e.g. just the database)? Pass
+specific service names instead of the bare command:
+`docker compose up -d db api`. `docker compose down` stops everything;
+add `-v` to also drop the Postgres volume (the next `up` will re-run the
+schema init scripts against an empty database).
 
 ## CI/CD
 
@@ -790,20 +800,14 @@ with no schema change.
 
 ### Ingestion staging (`data/stage/`) and `ingest.py`
 
-There are two top-level stage folders, kept deliberately separate so bank
-statements and receipts/invoices are never mixed together:
+One top-level stage folder: `data/stage/bank_statements/` - CSV/OFX/QIF
+exports, further split into `real/` and `synthetic/` subfolders (see
+below). This version works only from bank-statement CSV data - see "What
+It Does" above - no receipt/document upload.
 
-- `data/stage/bank_statements/` - CSV/OFX/QIF exports, further split into
-  `real/` and `synthetic/` subfolders (see below)
-- `data/stage/receipts/` - photos, PDFs, or text receipts/bills/invoices,
-  also split into `real/` and `synthetic/` subfolders - same local-vs-
-  cloud routing guarantee as bank statements, just with a vision model on
-  the local side (`OLLAMA_VISION_MODEL`, default `qwen2.5vl:7b`) instead
-  of a text model
-
-Both top-level paths are configurable via `STAGE_BANK_DIR`/
-`STAGE_RECEIPTS_DIR` in `.env` (see `.env.example`) if you'd rather point
-them somewhere else; otherwise these two defaults are used.
+The path is configurable via `STAGE_BANK_DIR` in `.env` (see
+`.env.example`) if you'd rather point it somewhere else; otherwise this
+default is used.
 
 Drop real files into the right folder, then run the ingestion pipeline for
 the household those files belong to (one on-demand pass over all stage
@@ -826,11 +830,10 @@ nothing new costs only the scan itself. Confirmed live: a file dropped
 into `data/stage/bank_statements/real/` while the watcher was running got
 picked up and processed within one poll interval, with no manual step.
 
-For each receipt, this extracts and reconciles it
-(`receipt_extraction.py`), checks for a duplicate, and writes a new
-`expenses` row. For each bank-statement CSV, it parses every transaction
+For each bank-statement CSV, this parses every transaction
 (`bank_statement.py`), infers a merchant and category per transaction via
-an LLM call, and does the same duplicate-check-then-write. Every file gets
+an LLM call, checks for a duplicate, and writes a new `expenses` row.
+Every file gets
 one row in `staged_files` tracking the outcome (`success`, `duplicate`,
 `needs_human_review`, or `failed`) - re-running `run_ingestion(household_id)`
 skips any file already recorded there *for that household*, so it's safe
@@ -844,11 +847,19 @@ which model sees its contents:
 - `real/` - a real household's real bank export. `ingest.py` always calls
   `infer_merchant_and_category(..., is_real_data=True)` for these, which
   routes to a **local** Ollama model (`qwen3:4b` by default) over Ollama's
-  native API (`http://localhost:11434/api/chat`, `think: false` to skip
-  qwen3's slow reasoning mode - confirmed live: ~58s/transaction with
-  reasoning on vs <1s with it off). This call never leaves `localhost`.
-  Requires `brew install ollama && ollama pull qwen3:4b` (or your own
-  model via `OLLAMA_MODEL` in `.env`).
+  native API (`OLLAMA_BASE_URL/api/chat`, `think: false` to skip qwen3's
+  slow reasoning mode - confirmed live: ~58s/transaction with reasoning on
+  vs <1s with it off). This call never leaves the machine Ollama is
+  actually running on. Requires `brew install ollama && ollama pull
+  qwen3:4b` (or your own model via `OLLAMA_MODEL` in `.env`). **Running
+  via Docker:** `OLLAMA_BASE_URL` defaults to `http://localhost:11434`
+  (correct for running locally), but "localhost" means something
+  different inside a container - `docker-compose.yml` overrides it to
+  `http://host.docker.internal:11434` for the `app`/`api` services, so
+  this reaches Ollama running on your host machine (still not
+  containerized itself). Verified live: called `agent.run_agent_traced`
+  directly inside the running `app` container, confirmed it reached the
+  host's Ollama and returned a correct, zero-cost answer.
 - `synthetic/` - made-up-but-realistic test data (not a real household's
   real transactions). Routes to whichever cloud LLM `CLOUD_LLM_MODEL`/
   `CLOUD_LLM_BASE_URL`/`CLOUD_LLM_API_KEY` in `.env` point at - any
@@ -861,15 +872,6 @@ same code-bound-guardrail pattern this project already uses for
 `household_id` (see "Multi-household support" above): which branch runs
 is a hard fact about which folder a file came from, never a setting that
 could be left wrong and silently fall through to the cloud.
-
-**Receipt images follow the identical split**, one level down at
-`data/stage/receipts/{real,synthetic}/`. `qwen3:4b` is text-only, so a
-real receipt photo routes to a separate local **vision** model instead
-(`OLLAMA_VISION_MODEL`, default `qwen2.5vl:7b` - `ollama pull qwen2.5vl:7b`),
-over the same native `/api/chat` endpoint with a `format` JSON schema for
-structured output; `synthetic/` receipts go through the same cloud vision
-model (`openai_client`, default `gpt-4o-mini`) as before. Confirmed live:
-a synthetic test receipt reconciles correctly through both branches.
 
 **Embeddings follow the same split, into two separate tables, not just two
 columns.** A real household's real data and the seeded synthetic/demo
@@ -1131,8 +1133,13 @@ not assumed from the point total alone).
 | Manual evaluation against the ground truth dataset | 2/2 | `evals/label_review.csv`'s 52/52 good/bad labels, with reasoning for each, were assigned by hand via `evals/label_evals.py` - see "Evaluation (Week 6)" above. |
 | User feedback is collected and documented | 1/1 | 👍/👎 buttons under every chat answer (`views/chat.py`'s `render_feedback`), logged as a `user_feedback` Logfire event nested in the same trace as the question - see "Try the Agent" above. Verified live: both an upvote and a downvote, visible in `evals/results_from_feedback.json` once pulled. |
 | Logs can be automatically turned into a ground-truth dataset for evaluation | 2/2 | `evals/build_from_feedback.py` queries Logfire for `user_feedback` events and turns them into a judge-ready dataset, then runs `evals/judge.py` on it automatically - no hand-written scenario involved. Verified end to end: a real downvote became a judged scenario in one command. Real-household feedback is excluded by construction (`build_dataset()` drops `is_real_data=True` rows before anything is written to a tracked file) - verified live with one demo-data and one real-data feedback event in the same session. Pure-function coverage in `tests/test_build_from_feedback.py`. |
+| Containerization: Docker/docker-compose for all dependencies | 1/1 | Every runtime dependency is containerized in `docker-compose.yml` - `db` (Postgres+pgvector), `api`, `app`, `frontend`, `mailpit` - see "Docker" above. |
+| `docker-compose up` starts the entire system | 2/2 | `docker compose up -d` (no service names needed) brings up `db`, `api`, `app`, `frontend`, and `mailpit` together - verified live, all five reach `Running`/`Healthy` with clean logs. **Found and fixed re-checking this:** a fresh `--no-cache` rebuild (not done since before this session's receipt removal) revealed `Dockerfile` still `COPY`ing two deleted files (`classify.py`, `receipt_extraction.py` - a real rebuild would fail outright) and missing `views/`, `assets/`, `dashboard_style.py`, `notifications.py` entirely, which silently broke the mascot image and the whole Ask AI page inside the container. Also found `embeddings.py`'s direct `httpx` usage was never a declared dependency (`uv add httpx`), and `agent.py`'s local-model client was hardcoded to `localhost` - unreachable from inside a container, breaking real-data mode under Docker specifically - fixed via `OLLAMA_BASE_URL` + `docker-compose.yml`'s `host.docker.internal` wiring. Re-verified after every fix: rebuilt, loaded both pages in a real browser (mascot + Ask AI rendering correctly), and called the agent directly inside the `app` container in real-data mode, confirming it reaches the host's Ollama and returns a correct, zero-cost answer. |
+| Makefile | 1/1 | `Makefile` with `help`/`install`/`app`/`api`/`frontend`/`db-schema`/`db-seed`/`db-reset`/`docker-up`/`docker-seed`/`docker-down`/`test`/`test-judge`/`evals`/`eval-retrieval`/`eval-feedback` targets, wrapping every command already documented elsewhere in this README. Didn't exist before this criterion was checked - added and verified (`make help`, `make test`) rather than claimed. |
+| Dependency management and virtual environment | 1/1 | `uv` throughout - `pyproject.toml` + `uv.lock`, `uv sync`, `uv run ...` for every command in this README. |
+| CI/CD for tests, evaluations, and/or deployment | 2/2 | `.github/workflows/tests.yml` runs the full 94-test suite (nothing mocked, including the LLM-judge test) against a real Postgres service on every push/PR - see "CI/CD" above. |
 
-**Bonus so far: 7/7** on the items scored against above.
+**Bonus so far: 14/14** on the items scored against above.
 
 ### Bonus items
 
@@ -1144,7 +1151,7 @@ this kind of project:
 | Item | Status |
 |---|---|
 | UI | ✅ Streamlit (`app.py` + `pages/Dashboard.py` + `pages/Ingestion.py`) **and** a production-grade React frontend (`frontend/` + `api.py`) - TypeScript, shadcn/ui, TanStack Query/Table, Apache ECharts |
-| Docker | ✅ `Dockerfile` + `docker-compose.yml` - `db` (Postgres+pgvector), `api`, `app`, `frontend`, and a one-off `seed` service; verified end to end (built, started, seeded, queried `/chat` and `/dashboard`, loaded both Streamlit pages) |
+| Docker | ✅ `Dockerfile` + `docker-compose.yml` - `db` (Postgres+pgvector), `api`, `app`, `frontend`, `mailpit`, and a one-off `seed` service. **This row's older "verified end to end" claim was stale and wrong** - a fresh `--no-cache` rebuild while reconciling "Best coding practices" below found `Dockerfile` still `COPY`ing `classify.py`/`receipt_extraction.py` (deleted earlier this session - a real rebuild would fail outright), missing `views/`/`assets/`/`dashboard_style.py`/`notifications.py` entirely (the mascot image and the whole Ask AI page silently broke in the container), and `embeddings.py`'s direct `httpx` usage was never a declared dependency. All fixed and actually re-verified live (screenshots of a rebuilt container's Overview and Ask AI pages, both rendering correctly) - see "Code organization"/"Best coding practices" below. |
 | CI/CD | ✅ `.github/workflows/tests.yml` - full 94-test suite against a real `pgvector/pgvector` Postgres service, on every push/PR; verified locally against a disposable Postgres container before committing |
 | Guardrails | ✅ `guardrails.py` - direct + indirect prompt-injection guards, code-level write verification, field validation, network-level access control (`api.py` middleware) - see "Guardrails" above |
 | Multi-household (multi-tenant) | ✅ Two isolated households, `household_id` required and code-bound (never LLM-controlled) through every tool - see "Multi-household support" above |

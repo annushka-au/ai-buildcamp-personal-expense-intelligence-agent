@@ -8,9 +8,12 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-COPY agent.py api.py app.py bank_statement.py classify.py embeddings.py \
-     guardrails.py ingest.py receipt_extraction.py stage_scanner.py ./
+COPY agent.py api.py app.py bank_statement.py dashboard_style.py \
+     embeddings.py guardrails.py ingest.py notifications.py \
+     stage_scanner.py ./
 COPY pages/ ./pages/
+COPY views/ ./views/
+COPY assets/ ./assets/
 COPY db/ ./db/
 COPY data/ ./data/
 

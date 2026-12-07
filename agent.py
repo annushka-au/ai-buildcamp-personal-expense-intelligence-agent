@@ -42,8 +42,17 @@ logfire.configure()
 # rest of agent.py is identical either way.
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "openai")
 
+# OLLAMA_BASE_URL (same variable embeddings.py already reads) - not just
+# "http://localhost:11434" hardcoded, because "localhost" means something
+# different depending on where this process runs: on a local machine it's
+# the Ollama server itself, but inside a Docker container it's the
+# container, not the host Ollama is actually running on. docker-compose.yml
+# sets this to http://host.docker.internal:11434 for exactly this reason -
+# see "Docker" below.
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+
 if LLM_PROVIDER == "ollama":
-    openai_client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+    openai_client = OpenAI(base_url=f"{OLLAMA_BASE_URL}/v1", api_key="ollama")
     DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b")
 else:
     openai_client = OpenAI()
@@ -57,7 +66,7 @@ else:
 # whichever cloud model LLM_PROVIDER points at, just to generate the
 # final answer - the embedding being local wouldn't be enough.
 LOCAL_CHAT_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b")
-local_chat_client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+local_chat_client = OpenAI(base_url=f"{OLLAMA_BASE_URL}/v1", api_key="ollama")
 
 logfire.instrument_openai(openai_client)
 logfire.instrument_openai(local_chat_client)
