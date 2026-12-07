@@ -209,7 +209,7 @@ with st.sidebar:
     # order matches the mockup: brand -> switch -> nav links.
     overview_page = st.Page("pages/Overview.py", title="Overview", icon="📊", default=True)
     subscriptions_page = st.Page("pages/Subscriptions.py", title="Subscriptions", icon="🔁")
-    recurring_page = st.Page("pages/Recurring.py", title="Recurring", icon="📆")
+    recurring_page = st.Page("pages/Recurring.py", title="Recurring charges", icon="📆")
     anomalies_page = st.Page("pages/Anomalies.py", title="Anomalies", icon="⚠️")
     transactions_page = st.Page("pages/Transactions.py", title="Transactions", icon="🧾")
     ask_page = st.Page("views/chat.py", title="Ask AI", icon="🗨️")

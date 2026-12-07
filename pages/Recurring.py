@@ -40,11 +40,18 @@ if recurring:
     # Grouped by category (highest total first), not one flat table -
     # "which category has recurring charges" is the actual question
     # ("utilities, subscriptions, insurance, health, everything else"),
-    # not just a list of merchants.
-    for cat in category_order:
-        cat_rows = [r for r in recurring if r["category"] == cat]
-        cat_total = by_category_totals[cat]
-        st.markdown(f"**{cat.capitalize()}** - ${cat_total:,.2f} total")
+    # not just a list of merchants. Size/form adapts to each category's
+    # own row count rather than a fixed layout: a category with many
+    # recurring merchants (groceries, dining, ...) gets the full row
+    # width to itself; small categories (1-6 merchants - most of them,
+    # in practice) pack 3-up into a compact grid instead of each eating
+    # a full-width row for a couple of lines.
+    LARGE_CATEGORY_ROWS = 7
+    rows_by_category = {cat: [r for r in recurring if r["category"] == cat] for cat in category_order}
+
+    def _category_table(cat):
+        cat_rows = rows_by_category[cat]
+        st.markdown(f"**{cat.capitalize()}** - ${by_category_totals[cat]:,.2f}")
         cat_df = pd.DataFrame([
             {
                 "Merchant": r["merchant"],
@@ -55,6 +62,19 @@ if recurring:
             for r in cat_rows
         ])
         st.dataframe(cat_df, hide_index=True)
+
+    large_cats = [c for c in category_order if len(rows_by_category[c]) > LARGE_CATEGORY_ROWS]
+    small_cats = [c for c in category_order if len(rows_by_category[c]) <= LARGE_CATEGORY_ROWS]
+
+    for cat in large_cats:
+        _category_table(cat)
+
+    COLS_PER_ROW = 3
+    for i in range(0, len(small_cats), COLS_PER_ROW):
+        row_cats = small_cats[i : i + COLS_PER_ROW]
+        for col, cat in zip(st.columns(COLS_PER_ROW), row_cats):
+            with col:
+                _category_table(cat)
 
     full_table = pd.DataFrame([
         {

@@ -27,7 +27,7 @@ if available_months:
     # at a different month.
     default_month = budget["month"] if budget["month"] in available_months else available_months[-1]
     selected_month = st.selectbox(
-        "Month", sorted(available_months, reverse=True),
+        "Select Month", sorted(available_months, reverse=True),
         index=sorted(available_months, reverse=True).index(default_month),
         key="transactions_month",
     )
