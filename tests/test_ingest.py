@@ -175,7 +175,7 @@ def test_bank_statement_sends_arrival_and_processed_notifications(
     merchant_name = f"Test Merchant {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
         ingest, "infer_merchant_and_category",
-        lambda raw_description: {"merchant": merchant_name, "category": "groceries"},
+        lambda raw_description, is_real_data: {"merchant": merchant_name, "category": "groceries"},
     )
 
     notifications = []
@@ -192,7 +192,7 @@ def test_bank_statement_sends_arrival_and_processed_notifications(
         ),
     )
 
-    ingest.process_bank_statement(HOUSEHOLD, path)
+    ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
 
     assert notifications[0] == ("arrived", file_name, "bank_statement", HOUSEHOLD)
     assert notifications[1][:4] == ("processed", file_name, HOUSEHOLD, "success")
@@ -204,6 +204,23 @@ def test_bank_statement_sends_arrival_and_processed_notifications(
 
         cur.execute("SELECT count(*) FROM expenses WHERE merchant = %s", (merchant_name,))
         assert cur.fetchone()[0] == 1
+
+
+def test_is_real_data_routes_to_local_model_never_cloud(monkeypatch):
+    """is_real_data=True must never reach _infer_via_cloud, no matter what
+    - this is the actual privacy guarantee (real bank data never touches
+    a paid LLM), so it's asserted directly rather than trusting that
+    nobody changes the if/else later."""
+    cloud_calls = []
+    local_calls = []
+    monkeypatch.setattr(ingest, "_infer_via_cloud", lambda d: cloud_calls.append(d) or {})
+    monkeypatch.setattr(ingest, "_infer_via_local_model", lambda d: local_calls.append(d) or {})
+
+    ingest.infer_merchant_and_category("real bank line", is_real_data=True)
+    ingest.infer_merchant_and_category("synthetic bank line", is_real_data=False)
+
+    assert local_calls == ["real bank line"]
+    assert cloud_calls == ["synthetic bank line"]
 
 
 def test_bank_statement_parse_failure_still_sends_both_notifications(
@@ -224,7 +241,7 @@ def test_bank_statement_parse_failure_still_sends_both_notifications(
         lambda file_name, household_id, result, notes: notifications.append(("processed", result)),
     )
 
-    ingest.process_bank_statement(HOUSEHOLD, path)
+    ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
 
     assert notifications[0] == "arrived"
     assert notifications[1] == ("processed", "failed")

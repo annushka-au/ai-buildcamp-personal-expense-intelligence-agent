@@ -16,14 +16,17 @@ transaction was written).
 
 import json
 import logging
+import os
 import uuid
 from datetime import datetime
 
+import httpx
 from dotenv import load_dotenv
+from openai import OpenAI
 
 load_dotenv(override=True)
 
-from agent import check_duplicate_expense, db_connection, openai_client, write_expense_record
+from agent import check_duplicate_expense, db_connection, write_expense_record
 from bank_statement import parse_bank_statement_csv
 from notifications import notify_file_arrived, notify_file_processed
 from receipt_extraction import extract_and_validate_receipt
@@ -51,6 +54,27 @@ MERCHANT_CATEGORY_SCHEMA = {
 # DD/MM/YYYY is tried before the US MM/DD/YYYY form.
 DATE_FORMATS = ["%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y"]
 
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b")
+
+# Any paid/cloud LLM that speaks the OpenAI chat-completions shape works
+# here (OpenAI itself, Azure OpenAI, Groq, Together, OpenRouter, ...) -
+# swap providers by editing .env, no code change needed. Defaults to
+# plain OpenAI (reads OPENAI_API_KEY) when the overrides are unset.
+CLOUD_LLM_MODEL = os.getenv("CLOUD_LLM_MODEL", "gpt-4o-mini")
+_cloud_client_kwargs = {}
+if os.getenv("CLOUD_LLM_BASE_URL"):
+    _cloud_client_kwargs["base_url"] = os.getenv("CLOUD_LLM_BASE_URL")
+if os.getenv("CLOUD_LLM_API_KEY"):
+    _cloud_client_kwargs["api_key"] = os.getenv("CLOUD_LLM_API_KEY")
+cloud_client = OpenAI(**_cloud_client_kwargs)
+
+MERCHANT_CATEGORY_INSTRUCTIONS = (
+    "Extract a clean merchant name and a category from a raw bank/card "
+    "statement line. Strip transaction codes, store numbers, and "
+    "city/state codes from the merchant name."
+)
+
 
 def normalize_date(raw):
     for fmt in DATE_FORMATS:
@@ -61,34 +85,65 @@ def normalize_date(raw):
     raise ValueError(f"Unrecognized date format: {raw!r}")
 
 
-def infer_merchant_and_category(raw_description):
+def infer_merchant_and_category(raw_description, is_real_data):
     """Turns a raw bank narrative (e.g. "EFTPOS WOOLWORTHS 2103 SYDNEY AU")
     into a clean merchant name and a best-guess category - lower confidence
     than a receipt's own itemized detail, since there's no receipt to check
-    against (see source_type_dictionary in db/schema.sql)."""
-    response = openai_client.responses.create(
-        model="gpt-4o-mini",
-        input=[
-            {
-                "role": "system",
-                "content": (
-                    "Extract a clean merchant name and a category from a raw "
-                    "bank/card statement line. Strip transaction codes, store "
-                    "numbers, and city/state codes from the merchant name."
-                ),
-            },
+    against (see source_type_dictionary in db/schema.sql).
+
+    is_real_data is required, never defaulted - same guardrail pattern as
+    household_id elsewhere in this project: a real household's real bank
+    data must never reach a paid cloud LLM, so which branch runs is a
+    hard-coded fact about the caller (which stage subfolder a file came
+    from - see stage_scanner.py), not an option that could be left unset
+    and silently fall through to the cloud."""
+    if is_real_data:
+        return _infer_via_local_model(raw_description)
+    return _infer_via_cloud(raw_description)
+
+
+def _infer_via_cloud(raw_description):
+    response = cloud_client.chat.completions.create(
+        model=CLOUD_LLM_MODEL,
+        messages=[
+            {"role": "system", "content": MERCHANT_CATEGORY_INSTRUCTIONS},
             {"role": "user", "content": raw_description},
         ],
-        text={
-            "format": {
-                "type": "json_schema",
+        response_format={
+            "type": "json_schema",
+            "json_schema": {
                 "name": "merchant_category",
                 "schema": MERCHANT_CATEGORY_SCHEMA,
                 "strict": True,
-            }
+            },
         },
     )
-    return json.loads(response.output_text)
+    return json.loads(response.choices[0].message.content)
+
+
+def _infer_via_local_model(raw_description):
+    """Ollama's OpenAI-compatible /v1 endpoint doesn't expose a way to
+    disable qwen3's reasoning, which makes it minutes-per-transaction on a
+    real bank statement (confirmed live: ~58s/transaction with reasoning
+    on, vs <1s with it off). Its native /api/chat endpoint takes
+    think=False directly, so that's used here instead of the OpenAI SDK -
+    this call never leaves localhost."""
+    response = httpx.post(
+        f"{OLLAMA_BASE_URL}/api/chat",
+        json={
+            "model": OLLAMA_MODEL,
+            "think": False,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": MERCHANT_CATEGORY_INSTRUCTIONS},
+                {"role": "user", "content": raw_description},
+            ],
+            "format": MERCHANT_CATEGORY_SCHEMA,
+        },
+        timeout=60,
+    )
+    response.raise_for_status()
+    return json.loads(response.json()["message"]["content"])
 
 
 def _already_staged(household_id, file_name):
@@ -177,7 +232,7 @@ def process_receipt(household_id, path):
     _finish_staging(staged_id, "success", expense_id=expense_id)
 
 
-def process_bank_statement(household_id, path):
+def process_bank_statement(household_id, path, is_real_data):
     file_name = path.name
     if _already_staged(household_id, file_name):
         logger.info("Skipping already-staged bank statement: %s (%s)", file_name, household_id)
@@ -199,27 +254,26 @@ def process_bank_statement(household_id, path):
     for txn in transactions:
         try:
             date = normalize_date(txn["date"])
-            inferred = infer_merchant_and_category(txn["description"])
+            inferred = infer_merchant_and_category(txn["description"], is_real_data)
+            merchant = inferred["merchant"]
+            category = inferred["category"]
+
+            dup = check_duplicate_expense(household_id, merchant, date, txn["amount"])
+            if dup["is_duplicate"]:
+                duplicates += 1
+                continue
+
+            expense_id = f"bank-{uuid.uuid4().hex[:8]}"
+            write_expense_record(
+                household_id, expense_id, date, merchant, category, txn["description"], txn["amount"],
+                source_type="bank_statement",
+            )
+            written += 1
+            last_expense_id = expense_id
         except Exception:
             logger.exception("Could not process a transaction from %s", file_name)
             failed += 1
             continue
-
-        merchant = inferred["merchant"]
-        category = inferred["category"]
-
-        dup = check_duplicate_expense(household_id, merchant, date, txn["amount"])
-        if dup["is_duplicate"]:
-            duplicates += 1
-            continue
-
-        expense_id = f"bank-{uuid.uuid4().hex[:8]}"
-        write_expense_record(
-            household_id, expense_id, date, merchant, category, txn["description"], txn["amount"],
-            source_type="bank_statement",
-        )
-        written += 1
-        last_expense_id = expense_id
 
     if written:
         result = "success"
@@ -244,15 +298,23 @@ def process_bank_statement(household_id, path):
 
 
 def run_ingestion(household_id):
-    """One on-demand pass over both stage folders, processing every
-    waiting file for `household_id`. The physical stage folder is shared,
-    not split per household - run once per household when you have files
-    from more than one waiting (see README's "Ingestion staging")."""
+    """One on-demand pass over all stage folders, processing every waiting
+    file for `household_id`. The physical stage folders are shared, not
+    split per household - run once per household when you have files from
+    more than one waiting (see README's "Ingestion staging").
+
+    Bank statements from data/stage/bank_statements/real/ are always
+    processed via the local model (is_real_data=True); anything in
+    .../synthetic/ always goes through the configured cloud LLM - which
+    folder a file is in is the only thing that decides this, so it can't
+    be gotten wrong by forgetting a flag somewhere."""
     staged = scan_all_stage_folders()
     for path in staged["receipt"]:
         process_receipt(household_id, path)
-    for path in staged["bank_statement"]:
-        process_bank_statement(household_id, path)
+    for path in staged["bank_statement_real"]:
+        process_bank_statement(household_id, path, is_real_data=True)
+    for path in staged["bank_statement_synthetic"]:
+        process_bank_statement(household_id, path, is_real_data=False)
 
 
 if __name__ == "__main__":

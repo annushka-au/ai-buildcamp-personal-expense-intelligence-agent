@@ -61,11 +61,15 @@ The project has three distinct flows. All three are now built.
   balance); `bank_statement.py` parses a CSV's raw transaction rows, which
   `ingest.py` then runs through an LLM merchant/category inference step
   (lower-confidence than a receipt's own itemized detail - no receipt to
-  check against). Both paths share the same duplicate-check-then-write
-  logic as the interactive flow, and record one `staged_files` row per
-  file with the outcome. The bank-statement path also sends email
-  notifications (`notifications.py`, SMTP) - one when a file is confirmed
-  new, one when it's processed - not yet wired into the receipt path.
+  check against). Bank statements are split by subfolder into `real/`
+  (always a local Ollama model - never leaves the machine) and
+  `synthetic/` (a configurable cloud LLM) - see README's "Local-only
+  processing for real bank data". Both paths share the same
+  duplicate-check-then-write logic as the interactive flow, and record one
+  `staged_files` row per file with the outcome. The bank-statement path
+  also sends email notifications (`notifications.py`, SMTP) - one when a
+  file is confirmed new, one when it's processed - not yet wired into the
+  receipt path.
 
 This is the **write-heavy** side of the system - the only flow that mutates
 data.
