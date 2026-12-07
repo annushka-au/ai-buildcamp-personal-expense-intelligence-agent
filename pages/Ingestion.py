@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from agent import list_households
+from db.clear_database import TABLES, clear_database
 from ingest import list_staged_files, run_ingestion
 
 st.set_page_config(page_title="Ingestion Monitor", page_icon="📥")
@@ -97,3 +98,18 @@ else:
             "currently working on them, or a previous run was interrupted "
             "mid-file. Re-run ingestion to retry, or check logs if this persists."
         )
+
+st.divider()
+with st.expander("🗑️ Danger zone: clear the database"):
+    st.error(
+        f"Deletes **every row** from `{'`, `'.join(TABLES)}` - both branches "
+        "(demo and real), **every household**, not just the one selected above. "
+        "This is not scoped or reversible from here. Clearing `expenses` also "
+        "wipes the seeded demo dataset most of the test suite depends on - "
+        "re-run `uv run python db/seed_expenses.py` afterward if you need it back."
+    )
+    confirmation = st.text_input('Type "DELETE ALL" to enable the button below:')
+    if st.button("Clear database completely", disabled=confirmation != "DELETE ALL"):
+        clear_database(confirm=True)
+        st.success("Cleared.")
+        st.rerun()
