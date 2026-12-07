@@ -40,13 +40,14 @@ if recurring:
     # Grouped by category (highest total first), not one flat table -
     # "which category has recurring charges" is the actual question
     # ("utilities, subscriptions, insurance, health, everything else"),
-    # not just a list of merchants. Size/form adapts to each category's
-    # own row count rather than a fixed layout: a category with many
-    # recurring merchants (groceries, dining, ...) gets the full row
-    # width to itself; small categories (1-6 merchants - most of them,
-    # in practice) pack 3-up into a compact grid instead of each eating
-    # a full-width row for a couple of lines.
-    LARGE_CATEGORY_ROWS = 7
+    # not just a list of merchants. Every category - large or small -
+    # packs 2-up into a grid: a 4-column table (Merchant/Occurrences/
+    # Avg amount/Total) stretched across the full page width is mostly
+    # empty padding around a few numbers, confirmed live on a real
+    # household's "Home_goods" table (10+ rows, but 3 of its 4 columns
+    # are single short numbers) - two side by side uses that width
+    # instead of wasting it, and a large category's table still scrolls
+    # internally at its own height either way.
     rows_by_category = {cat: [r for r in recurring if r["category"] == cat] for cat in category_order}
 
     def _category_table(cat):
@@ -61,17 +62,16 @@ if recurring:
             }
             for r in cat_rows
         ])
-        st.dataframe(cat_df, hide_index=True)
+        # width="content" (not the default "stretch") - a 1-2 row table
+        # stretched to fill its half-width column is mostly empty padding,
+        # confirmed live (a single-merchant category's table filling the
+        # same width as a 10-row one) - shrink to the actual content
+        # instead.
+        st.dataframe(cat_df, hide_index=True, width="content")
 
-    large_cats = [c for c in category_order if len(rows_by_category[c]) > LARGE_CATEGORY_ROWS]
-    small_cats = [c for c in category_order if len(rows_by_category[c]) <= LARGE_CATEGORY_ROWS]
-
-    for cat in large_cats:
-        _category_table(cat)
-
-    COLS_PER_ROW = 3
-    for i in range(0, len(small_cats), COLS_PER_ROW):
-        row_cats = small_cats[i : i + COLS_PER_ROW]
+    COLS_PER_ROW = 2
+    for i in range(0, len(category_order), COLS_PER_ROW):
+        row_cats = category_order[i : i + COLS_PER_ROW]
         for col, cat in zip(st.columns(COLS_PER_ROW), row_cats):
             with col:
                 _category_table(cat)
