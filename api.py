@@ -13,7 +13,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from agent import find_recurring_charges, list_households, query_expenses, run_agent_traced
+from agent import (
+    find_anomalies,
+    find_recurring_charges,
+    get_budget_comparison,
+    list_households,
+    query_expenses,
+    run_agent_traced,
+)
 from guardrails import is_client_network_allowed
 
 app = FastAPI(title="Personal Expense Intelligence Agent API")
@@ -74,10 +81,12 @@ def chat(request: ChatRequest):
 
 @app.get("/dashboard")
 def dashboard(household_id: str):
-    """Same three calls pages/Dashboard.py's Streamlit page makes, so the
-    React dashboard and the Streamlit one can never disagree."""
+    """Same calls pages/Dashboard.py's Streamlit page makes, so the React
+    dashboard and the Streamlit one can never disagree."""
     return {
         "by_category": query_expenses(household_id, group_by="category", aggregate="sum"),
         "by_month": query_expenses(household_id, group_by="month", aggregate="sum"),
         "recurring": find_recurring_charges(household_id),
+        "budget": get_budget_comparison(household_id),
+        "anomalies": find_anomalies(household_id),
     }

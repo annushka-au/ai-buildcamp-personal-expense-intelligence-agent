@@ -40,6 +40,22 @@ DATASETS = {
 }
 DATABASE_URL = os.environ["DATABASE_URL"]
 
+# Monthly budgets for the dashboard's budget-vs-actual view, set roughly
+# at each household's calmer (August) spending level, so the spike month
+# (September - the Qantas flight, the Bunnings washing machine, for
+# household-1) shows up as genuinely over budget rather than everything
+# trivially passing.
+BUDGETS = {
+    "household-1": {
+        "dining": 100, "groceries": 150, "health": 60, "household": 150,
+        "subscriptions": 20, "transport": 150, "utilities": 300,
+    },
+    "household-2": {
+        "dining": 70, "groceries": 130, "health": 50, "household": 120,
+        "subscriptions": 15, "transport": 70, "utilities": 250,
+    },
+}
+
 
 def seed():
     openai_client = OpenAI()
@@ -79,6 +95,18 @@ def seed():
                     )
                 print(f"Seeded {len(records)} records into expenses for {household_id}.")
                 total_seeded += len(records)
+
+            for household_id, categories in BUDGETS.items():
+                for category, monthly_amount in categories.items():
+                    cur.execute(
+                        """
+                        INSERT INTO budgets (household_id, category, monthly_amount)
+                        VALUES (%s, %s, %s)
+                        ON CONFLICT (household_id, category) DO NOTHING
+                        """,
+                        (household_id, category, monthly_amount),
+                    )
+            print(f"Seeded budgets for {len(BUDGETS)} households.")
         conn.commit()
 
     print(f"Done - {total_seeded} records total across {len(DATASETS)} households.")

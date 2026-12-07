@@ -71,12 +71,13 @@ over transaction text, an exact calculation, or a pattern-detection pass
 over recurring charges — and answers grounded in the real data it retrieves.
 
 **Direction 3 — Dashboarding.** A visual, always-available view of the same
-underlying spending data: trends by category and month, and a recurring-
-charges table (budget comparisons and anomaly flags beyond that aren't
-built yet). This complements the conversational interface rather than
-replacing it — chat answers a specific question, a dashboard shows the
-overall shape of spending at a glance. Available both as a Streamlit page
-and a React view, both sourced from the same underlying query functions.
+underlying spending data: trends by category and month, a budget-vs-actual
+table, anomaly flags (transactions well outside a household's own typical
+spend per category), and a recurring-charges table. This complements the
+conversational interface rather than replacing it — chat answers a
+specific question, a dashboard shows the overall shape of spending at a
+glance. Available both as a Streamlit page and a React view, both sourced
+from the same underlying query functions.
 
 ## 3.1 Direction 1: Collection, in detail
 
@@ -118,13 +119,18 @@ the agent chooses between three ways of answering it:
 ## 3.3 Direction 3: Dashboarding, in detail
 
 A visual complement to the chat interface: spending broken down by category
-and by month, and a recurring-charges table — all drawing on the same
-underlying `query_expenses`/`find_recurring_charges` calls the
-conversational agent already uses, so the two views never disagree with
-each other. Built twice: `pages/Dashboard.py` (Streamlit) and the React
-frontend's Dashboard view (via `GET /dashboard` in `api.py`). Budget-versus-
-actual comparisons and anomaly highlights beyond the recurring-charges
-table aren't built yet.
+and by month, a budget-versus-actual table (highlighting categories over
+their monthly target for the most recent month with meaningful data), an
+anomalies view (transactions 3x+ a household's own typical spend in that
+category - a same-category-average outlier check, not a full statistical
+model), and a recurring-charges table — all drawing on the same underlying
+`query_expenses`/`find_recurring_charges`/`get_budget_comparison`/
+`find_anomalies` calls the conversational agent and `api.py` already use,
+so none of chat, Streamlit, or React can ever disagree with each other.
+Built twice: `pages/Dashboard.py` (Streamlit) and the React frontend's
+Dashboard view (via `GET /dashboard` in `api.py`). Every table exports to
+CSV in both; the React view also exports the whole dashboard (charts
+included) as a single-page PDF snapshot.
 
 ---
 
@@ -181,10 +187,12 @@ wording with any record still gets a genuinely semantic result.
   the same process.
 - **React + FastAPI** (`frontend/` + `api.py`) — the production path.
   `api.py` wraps the agent's logic behind `POST /chat` and
-  `GET /dashboard`; the React frontend (Vite, `recharts` for charts)
-  consumes that API with a Chat view and a Dashboard view living side by
-  side — the multi-view layout that motivated moving off Streamlit in the
-  first place.
+  `GET /dashboard`; the React frontend — React 19 + TypeScript + Vite,
+  shadcn/ui (Radix UI + Tailwind v4) for every component, TanStack Query
+  for data fetching, TanStack Table + Apache ECharts for the dashboard's
+  tables and charts — consumes that API with a Chat view and a Dashboard
+  view living side by side — the multi-view layout that motivated moving
+  off Streamlit in the first place.
 
 ---
 
@@ -194,7 +202,7 @@ wording with any record still gets a genuinely semantic result.
 |---|---|---|---|---|---|
 | 1. Collection | Built (interactive + `ingest.py` batch) | PostgreSQL | — | Streamlit + React | Built |
 | 2. Analysis | Built | PostgreSQL | pgvector + full-text (hybrid) | Streamlit + React | Built |
-| 3. Dashboarding | Built (first cut) | Same PostgreSQL tables | — | Streamlit + React | — |
+| 3. Dashboarding | Built (category/month, budget-vs-actual, anomalies, recurring) | Same tables + `budgets` | — | Streamlit + React | — |
 
 ---
 
@@ -202,8 +210,14 @@ wording with any record still gets a genuinely semantic result.
 
 - A long-running file watcher for `data/stage/` — `ingest.py` today is an
   on-demand pass (`run_ingestion(household_id)`), not a background watcher.
-- Budget-versus-actual comparisons and anomaly flags on the dashboard,
-  beyond the recurring-charges table.
+- An editable UI for budgets — they're seeded fixed values
+  (`db/seed_expenses.py`'s `BUDGETS` dict) today, not user-adjustable.
+- A real statistical model behind anomaly detection — today it's a simple
+  same-category-average outlier check (3x+), not trend- or
+  seasonality-aware.
+- Drill-down from a chart/table row into the underlying transactions, and
+  a user-selectable period for the budget view (today, auto-picked: the
+  latest month with 3+ transactions).
 - Real authentication in front of multi-tenancy: the data layer and agent
   now serve multiple households (see README's "Multi-household support"),
   with `household_id` required and code-bound through every tool - but

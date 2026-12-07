@@ -25,6 +25,7 @@ load_dotenv(override=True)
 
 from agent import check_duplicate_expense, db_connection, openai_client, write_expense_record
 from bank_statement import parse_bank_statement_csv
+from notifications import notify_file_arrived, notify_file_processed
 from receipt_extraction import extract_and_validate_receipt
 from stage_scanner import scan_all_stage_folders
 
@@ -183,11 +184,13 @@ def process_bank_statement(household_id, path):
         return
 
     staged_id = _stage_file(household_id, file_name, "bank_statement")
+    notify_file_arrived(file_name, "bank_statement", household_id)
 
     try:
         transactions = parse_bank_statement_csv(path)
     except ValueError as exc:
         _finish_staging(staged_id, "failed", notes=str(exc))
+        notify_file_processed(file_name, household_id, "failed", str(exc))
         return
 
     written, duplicates, failed = 0, 0, 0
@@ -227,15 +230,17 @@ def process_bank_statement(household_id, path):
     else:
         result = "success"  # empty file - nothing to spend, nothing wrong
 
+    notes = (
+        f"{len(transactions)} transaction(s): {written} written, "
+        f"{duplicates} duplicate(s), {failed} failed."
+    )
     _finish_staging(
         staged_id,
         result,
         expense_id=last_expense_id if written == 1 else None,
-        notes=(
-            f"{len(transactions)} transaction(s): {written} written, "
-            f"{duplicates} duplicate(s), {failed} failed."
-        ),
+        notes=notes,
     )
+    notify_file_processed(file_name, household_id, result, notes)
 
 
 def run_ingestion(household_id):

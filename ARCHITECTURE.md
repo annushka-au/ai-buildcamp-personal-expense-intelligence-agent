@@ -63,7 +63,9 @@ The project has three distinct flows. All three are now built.
   (lower-confidence than a receipt's own itemized detail - no receipt to
   check against). Both paths share the same duplicate-check-then-write
   logic as the interactive flow, and record one `staged_files` row per
-  file with the outcome.
+  file with the outcome. The bank-statement path also sends email
+  notifications (`notifications.py`, SMTP) - one when a file is confirmed
+  new, one when it's processed - not yet wired into the receipt path.
 
 This is the **write-heavy** side of the system - the only flow that mutates
 data.
@@ -94,14 +96,18 @@ This is the **read-only** side of the system - it never writes data.
 
 ### 3. Dashboarding - visual, not conversational, access to the same data
 
-**Status: implemented** (first cut). `pages/Dashboard.py` (a second
-Streamlit page, next to `app.py`'s chat) and `GET /dashboard` (the FastAPI
-equivalent for the React frontend) both show: spend by category, spend by
-month, and a recurring-charges table. All three numbers come from
-`agent.py`'s own `query_expenses`/`find_recurring_charges` - the same tools
-the chat agent calls - so chat and dashboard can never disagree. Budget
-comparisons and anomaly flags beyond "this merchant recurs" aren't built
-yet.
+**Status: implemented.** `pages/Dashboard.py` (a second Streamlit page,
+next to `app.py`'s chat) and `GET /dashboard` (the FastAPI equivalent for
+the React frontend) both show: spend by category, spend by month, a
+budget-vs-actual table (`get_budget_comparison` - seeded monthly targets
+per category per household, highlighting over-budget categories for the
+most recent month with enough data to be meaningful), anomaly flags
+(`find_anomalies` - transactions 3x+ a household's own typical spend in
+that category, not just "this merchant recurs"), and a recurring-charges
+table. All of this comes from `agent.py`'s own
+`query_expenses`/`find_recurring_charges`/`get_budget_comparison`/
+`find_anomalies` - the same functions the chat agent and `api.py` use - so
+chat, Streamlit, and React can never disagree.
 
 ## Where RAG, Agents, and Tools show up
 
@@ -151,23 +157,29 @@ proves (and what it deliberately doesn't - real authentication).
 - **Streamlit** (`app.py` + `pages/Dashboard.py`) - the original prototype,
   kept for quick local testing. Calls `agent.py`'s functions directly, in
   the same process.
-- **React + FastAPI** (`frontend/` + `api.py`) - the planned production
-  path. `api.py` wraps `agent.py`'s logic behind `POST /chat` and
-  `GET /dashboard`; `frontend/` (Vite + React) consumes that API with a
-  Chat view and a Dashboard view (`recharts`). Neither interface calls the
-  other - both call the same underlying `agent.py` functions, directly or
+- **React + FastAPI** (`frontend/` + `api.py`) - the production path.
+  `api.py` wraps `agent.py`'s logic behind `POST /chat` and
+  `GET /dashboard`; `frontend/` (React 19 + TypeScript + Vite, shadcn/ui
+  components on Radix UI + Tailwind v4, TanStack Query for data fetching,
+  TanStack Table + Apache ECharts for the dashboard's tables and charts)
+  consumes that API with a Chat view and a Dashboard view. Neither
+  interface calls the
   through the API, so they can't drift apart.
 
 ## Summary: what's built
 
 | | Collection | Analysis | Dashboarding |
 |---|---|---|---|
-| Logic | ✅ interactive (agent) + batch (`ingest.py`) | ✅ built (3 tools) | ✅ built (first cut) |
-| Data store | ✅ PostgreSQL (`expenses`, `staged_files`) | ✅ PostgreSQL | ✅ same tables |
+| Logic | ✅ interactive (agent) + batch (`ingest.py`) | ✅ built (3 tools) | ✅ built (category/month, budget-vs-actual, anomalies, recurring) |
+| Data store | ✅ PostgreSQL (`expenses`, `staged_files`) | ✅ PostgreSQL | ✅ same tables + `budgets` |
 | Search | ✅ pgvector + full-text (hybrid) | ✅ pgvector + full-text (hybrid) | n/a |
 | UI | ✅ Streamlit chat + React chat (`api.py`) | ✅ Streamlit chat + React chat | ✅ Streamlit + React dashboard pages |
 | Monitoring | ✅ Logfire | ✅ Logfire | n/a |
 
 Still open: a long-running file watcher for `data/stage/` (today,
-`ingest.py` is an on-demand pass, not a watcher); budget comparisons and
-anomaly flags beyond "this merchant recurs" on the dashboard.
+`ingest.py` is an on-demand pass, not a watcher); budgets are seeded fixed
+values with no UI to edit them; the anomaly check is a simple
+same-category-average outlier test, not a real statistical model; no
+drill-down from a chart/table into the underlying transactions. Export
+(CSV per table everywhere, a full-dashboard PDF snapshot in the React UI)
+is built - see README's "Try the Agent" and "API + React frontend".

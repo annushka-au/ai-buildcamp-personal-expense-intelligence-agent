@@ -31,7 +31,7 @@
 |---|---|---|
 | **1. Collection** | Document → structured record (interactive + batch) | ✅ Built |
 | **2. Analysis** | Question → grounded answer | ✅ Built |
-| **3. Dashboarding** | Category/month trends, recurring charges | ✅ Built |
+| **3. Dashboarding** | Category/month trends, budget vs. actual, anomaly flags, recurring charges | ✅ Built |
 
 All three are built: Collection and Analysis share one agent; Dashboarding
 reads the same underlying data through a separate Streamlit page and a
@@ -116,7 +116,7 @@ Two model calls bracket exactly one retrieval step — never conflated.
 - **Data:** PostgreSQL — real schema, constraints, SQL aggregation (`query_expenses`), not an in-memory list.
 - **Multi-tenant:** two isolated households, `household_id` required by every tool and never exposed to the model - it can't request another household's data by phrasing a question differently.
 - **Search:** pgvector cosine similarity + Postgres full-text, fused (see slide 6).
-- **Interface:** both a Streamlit prototype (`app.py` + a Dashboard page) and a React frontend behind a FastAPI layer (`api.py`), sharing the same underlying tools.
+- **Interface:** both a Streamlit prototype (`app.py` + a Dashboard page) and a production-grade React frontend (TypeScript, shadcn/ui, TanStack Query/Table, Apache ECharts) behind a FastAPI layer (`api.py`), sharing the same underlying tools.
 - **Ingestion:** interactive (chat upload) and batch (`ingest.py` scans stage folders, extracts/reconciles receipts, parses bank CSVs).
 - **Containerized:** `docker compose up` runs the entire stack — Postgres+pgvector, the API, the Streamlit app, the React frontend.
 
@@ -159,8 +159,8 @@ guardrail** that blocks the write regardless of what the model decides.
 
 # 14. Summary & Next Steps
 
-**Built today:** extraction + Q&A agent (interactive + batch ingestion), hybrid RAG retrieval (pgvector + full-text), a PostgreSQL system of record, multi-household isolation (two households, `household_id` required and code-bound through every tool), a dashboard (Streamlit + React), code-level guardrails, full observability, Docker + CI/CD, and real usage/eval data.
+**Built today:** extraction + Q&A agent (interactive + batch ingestion), hybrid RAG retrieval (pgvector + full-text), a PostgreSQL system of record, multi-household isolation (two households, `household_id` required and code-bound through every tool), a dashboard with budget-vs-actual, anomaly flags, and CSV/PDF export (Streamlit + a production-grade React frontend), code-level and network-level guardrails, full observability, Docker + CI/CD, and real usage/eval data.
 
-**Next:** real authentication in front of the multi-household model (today it's tenant isolation, not an identity check); a long-running file watcher for the stage folders (today, an on-demand pass); budget comparisons and anomaly flags on the dashboard.
+**Next:** real authentication in front of the multi-household model (today it's tenant isolation, not an identity check); a long-running file watcher for the stage folders (today, an on-demand pass); an editable UI for budgets (today, seeded fixed values) and a real statistical model behind anomaly detection (today, a same-category-average outlier check).
 
 **The core idea stays constant throughout:** every answer must trace back to a real transaction.

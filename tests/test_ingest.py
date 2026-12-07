@@ -159,3 +159,76 @@ def test_same_file_name_is_processed_independently_per_household(tmp_path, monke
     # cleanup_staged's teardown deletes every staged_files row matching this
     # file_name (no household filter in that query), so both households'
     # rows - and their linked expenses - are cleaned up automatically.
+
+
+def test_bank_statement_sends_arrival_and_processed_notifications(
+    tmp_path, monkeypatch, cleanup_staged
+):
+    file_name = f"test-statement-{uuid.uuid4().hex[:8]}.csv"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text(
+        "Date,Description,Amount\n"
+        "01/11/2026,EFTPOS TEST MERCHANT SYDNEY AU,-42.50\n"
+    )
+
+    merchant_name = f"Test Merchant {uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(
+        ingest, "infer_merchant_and_category",
+        lambda raw_description: {"merchant": merchant_name, "category": "groceries"},
+    )
+
+    notifications = []
+    monkeypatch.setattr(
+        ingest, "notify_file_arrived",
+        lambda file_name, source_type, household_id: notifications.append(
+            ("arrived", file_name, source_type, household_id)
+        ),
+    )
+    monkeypatch.setattr(
+        ingest, "notify_file_processed",
+        lambda file_name, household_id, result, notes: notifications.append(
+            ("processed", file_name, household_id, result, notes)
+        ),
+    )
+
+    ingest.process_bank_statement(HOUSEHOLD, path)
+
+    assert notifications[0] == ("arrived", file_name, "bank_statement", HOUSEHOLD)
+    assert notifications[1][:4] == ("processed", file_name, HOUSEHOLD, "success")
+    assert "1 written" in notifications[1][4]
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT result FROM staged_files WHERE file_name = %s", (file_name,))
+        assert cur.fetchone()[0] == "success"
+
+        cur.execute("SELECT count(*) FROM expenses WHERE merchant = %s", (merchant_name,))
+        assert cur.fetchone()[0] == 1
+
+
+def test_bank_statement_parse_failure_still_sends_both_notifications(
+    tmp_path, monkeypatch, cleanup_staged
+):
+    file_name = f"test-statement-{uuid.uuid4().hex[:8]}.csv"
+    cleanup_staged.append(file_name)
+    path = tmp_path / file_name
+    path.write_text("not,a,recognizable,bank,export\n1,2,3,4,5\n")
+
+    notifications = []
+    monkeypatch.setattr(
+        ingest, "notify_file_arrived",
+        lambda file_name, source_type, household_id: notifications.append("arrived"),
+    )
+    monkeypatch.setattr(
+        ingest, "notify_file_processed",
+        lambda file_name, household_id, result, notes: notifications.append(("processed", result)),
+    )
+
+    ingest.process_bank_statement(HOUSEHOLD, path)
+
+    assert notifications[0] == "arrived"
+    assert notifications[1] == ("processed", "failed")
+
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT result FROM staged_files WHERE file_name = %s", (file_name,))
+        assert cur.fetchone()[0] == "failed"

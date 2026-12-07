@@ -100,6 +100,104 @@ def list_households():
         return cur.fetchall()
 
 
+def get_budget_comparison(household_id, month=None):
+    """Actual vs. budget per category for one month - a dashboard helper
+    (pages/Dashboard.py, GET /dashboard), not an LLM tool.
+
+    `month` defaults to the most recent month with at least 3 transactions
+    for this household ('YYYY-MM') rather than the real calendar month -
+    the seeded dataset is a fixed synthetic timeline (2026), not anchored
+    to today - and skips a sparse trailing month (e.g. a single demo
+    receipt upload dated after the real data) rather than defaulting to a
+    month that's mostly just zeros. A category with no budget row isn't
+    included (nothing to compare against); a category with a budget but
+    no spending that month shows actual=0, not an error.
+    """
+    with db_connection.cursor(row_factory=dict_row) as cur:
+        if month is None:
+            cur.execute(
+                """
+                SELECT to_char(date, 'YYYY-MM') AS month
+                FROM expenses WHERE household_id = %s
+                GROUP BY month HAVING COUNT(*) >= 3
+                ORDER BY month DESC LIMIT 1
+                """,
+                (household_id,),
+            )
+            row = cur.fetchone()
+            month = row["month"] if row else None
+
+        cur.execute(
+            """
+            SELECT b.category, b.monthly_amount AS budget,
+                   COALESCE(SUM(e.total), 0) AS actual
+            FROM budgets b
+            LEFT JOIN expenses e
+                ON e.household_id = b.household_id
+                AND e.category = b.category
+                AND to_char(e.date, 'YYYY-MM') = %s
+            WHERE b.household_id = %s
+            GROUP BY b.category, b.monthly_amount
+            ORDER BY b.category
+            """,
+            (month, household_id),
+        )
+        rows = cur.fetchall()
+
+    categories = []
+    for r in rows:
+        budget = float(r["budget"])
+        actual = float(r["actual"])
+        categories.append({
+            "category": r["category"],
+            "budget": budget,
+            "actual": actual,
+            "pct_used": round(actual / budget * 100, 1) if budget else None,
+            "over_budget": actual > budget,
+        })
+
+    return {"month": month, "categories": categories}
+
+
+def find_anomalies(household_id, threshold_multiplier=3):
+    """Flags transactions whose amount is unusually large relative to
+    this household's *other* transactions in the same category - a
+    statistical outlier check, distinct from (and complementary to)
+    budget tracking. A dashboard helper, not an LLM tool.
+
+    Each transaction's baseline is the average of every OTHER transaction
+    in its category - deliberately excluding itself, so one huge
+    transaction can't inflate its own baseline and mask itself. A
+    category needs at least 2 transactions to have anything to compare
+    against; a lone transaction in a category is never flagged.
+    """
+    with db_connection.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT id, date, merchant, category, description, total FROM expenses WHERE household_id = %s",
+            (household_id,),
+        )
+        rows = [_row_to_record(r) for r in cur.fetchall()]
+
+    by_category = {}
+    for r in rows:
+        by_category.setdefault(r["category"], []).append(r)
+
+    anomalies = []
+    for txns in by_category.values():
+        if len(txns) < 2:
+            continue
+        for txn in txns:
+            others = [t["total"] for t in txns if t["id"] != txn["id"]]
+            baseline = sum(others) / len(others)
+            if baseline <= 0:
+                continue
+            multiple = txn["total"] / baseline
+            if multiple >= threshold_multiplier:
+                anomalies.append({**txn, "category_baseline": round(baseline, 2), "multiple": round(multiple, 2)})
+
+    return sorted(anomalies, key=lambda a: a["multiple"], reverse=True)
+
+
 # ---------------------------------------------------------------------
 # Expenses tools
 # ---------------------------------------------------------------------

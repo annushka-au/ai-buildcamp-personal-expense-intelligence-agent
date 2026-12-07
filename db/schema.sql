@@ -90,3 +90,20 @@ ALTER TABLE expenses
     REFERENCES households(id);
 
 CREATE INDEX IF NOT EXISTS idx_expenses_household ON expenses (household_id);
+
+-- ---------------------------------------------------------------------
+-- budgets: one monthly target per (household, category), for the
+-- dashboard's budget-vs-actual view (pages/Dashboard.py,
+-- GET /dashboard). Seeded in db/seed_expenses.py alongside the two
+-- households' expense data.
+-- ---------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS budgets (
+    household_id   TEXT NOT NULL REFERENCES households(id),
+    category       VARCHAR(20) NOT NULL CHECK (category IN (
+                       'dining', 'groceries', 'health', 'household',
+                       'subscriptions', 'transport', 'utilities'
+                   )),
+    monthly_amount NUMERIC(10, 2) NOT NULL CHECK (monthly_amount >= 0),
+    PRIMARY KEY (household_id, category)
+);
