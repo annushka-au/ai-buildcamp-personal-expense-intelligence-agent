@@ -31,6 +31,7 @@ load_dotenv(override=True)
 
 from agent import check_duplicate_expense, db_connection, write_expense_record
 from bank_statement import parse_bank_statement_csv
+from embeddings import embed_text, embed_text_local
 from notifications import notify_batch_processed, notify_file_arrived, notify_file_processed
 from receipt_extraction import extract_and_validate_receipt
 from stage_scanner import scan_all_stage_folders
@@ -44,20 +45,20 @@ FAILED_DIR = Path(os.getenv("STAGE_FAILED_DIR", BASE_DIR / "data" / "stage" / "f
 # no feedback until the very end gives no progress visibility and, if
 # interrupted, no record of which already-attempted transactions failed.
 INGEST_BATCH_SIZE = int(os.getenv("INGEST_BATCH_SIZE", "300"))
+# RAG step in infer_merchant_and_category: how many already-categorized
+# past transactions (same household) to retrieve as grounding examples.
+SIMILAR_EXAMPLES_LIMIT = int(os.getenv("SIMILAR_EXAMPLES_LIMIT", "3"))
 
 logger = logging.getLogger(__name__)
 
-# A starting point, not a fixed list - categories are discovered, not
-# enumerated (see agent.py's write_expense_record, which registers a new
-# one in db/schema.sql's category_dictionary the moment a transaction
-# doesn't fit any existing one). No `enum` on the schema below, on
-# purpose - an enum would force every transaction into the nearest wrong
-# category instead of letting a genuinely new one through.
-CATEGORIES = [
-    "groceries", "utilities", "transport", "dining",
-    "household", "health", "subscriptions",
-]
-
+# Categories are discovered, not enumerated (see agent.py's
+# write_expense_record, which registers a new one in db/schema.sql's
+# category_dictionary the moment a transaction doesn't fit any existing
+# one) - the model is shown category_dictionary's live contents
+# (_category_descriptions_block) rather than a fixed list baked in here.
+# No `enum` on the schema below, on purpose - an enum would force every
+# transaction into the nearest wrong category instead of letting a
+# genuinely new one through.
 MERCHANT_CATEGORY_SCHEMA = {
     "type": "object",
     "properties": {
@@ -88,15 +89,74 @@ if os.getenv("CLOUD_LLM_API_KEY"):
     _cloud_client_kwargs["api_key"] = os.getenv("CLOUD_LLM_API_KEY")
 cloud_client = OpenAI(**_cloud_client_kwargs)
 
-MERCHANT_CATEGORY_INSTRUCTIONS = (
-    "Extract a clean merchant name and a category from a raw bank/card "
-    "statement line. Strip transaction codes, store numbers, and "
-    "city/state codes from the merchant name. Prefer one of these "
-    f"existing categories if it genuinely fits: {', '.join(CATEGORIES)}. "
-    "If none of them fit, invent a short, clear, lowercase category name "
-    "instead of forcing a bad fit - a new category is fine and will be "
-    "added automatically."
-)
+def _category_descriptions_block():
+    """Pulls category_dictionary's own descriptions in, instead of just a
+    bare list of codes - "dining" alone reads as "anything food/shop
+    related" to a model with no other grounding, which is exactly how a
+    hobby store or a variety store ended up miscategorized as dining in
+    practice. Queried fresh each call (not cached) so a category
+    discovered earlier in the same run shows up with its description for
+    the rest of it, too."""
+    with db_connection.cursor() as cur:
+        cur.execute("SELECT code, description FROM category_dictionary ORDER BY sort_order")
+        rows = cur.fetchall()
+    return "\n".join(f"- {code}: {description}" for code, description in rows)
+
+
+def _find_similar_examples(raw_description, household_id, is_real_data):
+    """RAG step: retrieves up to SIMILAR_EXAMPLES_LIMIT already-categorized
+    transactions for this household whose text is closest (pgvector
+    cosine distance) to this raw bank line, so the model has concrete
+    local precedent - e.g. a general-merchandise store that reads like
+    "a variety store" can be nudged toward "household" by seeing that a
+    similar store was already categorized that way, instead of guessing
+    from the bare category list alone. Household-scoped, same isolation
+    guarantee as every other tool in this project. Returns "" on a cold
+    start (table empty) or an embedding failure - this is a grounding
+    nudge, not a hard dependency, so a failure here must never block
+    categorization itself."""
+    table = "real_expenses" if is_real_data else "expenses"
+    try:
+        embedding = embed_text_local(raw_description) if is_real_data else embed_text(cloud_client, raw_description)
+    except Exception:
+        logger.exception("Could not embed %r for similar-example retrieval - skipping", raw_description)
+        return ""
+
+    with db_connection.cursor() as cur:
+        cur.execute(
+            f"""
+            SELECT merchant, category, description
+            FROM {table}
+            WHERE household_id = %s AND embedding IS NOT NULL
+            ORDER BY embedding <=> %s::vector
+            LIMIT %s
+            """,
+            (household_id, embedding, SIMILAR_EXAMPLES_LIMIT),
+        )
+        rows = cur.fetchall()
+
+    if not rows:
+        return ""
+
+    examples = "\n".join(f'- "{description}" -> {category}' for merchant, category, description in rows)
+    return (
+        "\n\nSimilar transactions this household has already categorized "
+        f"(for reference, not a strict rule):\n{examples}"
+    )
+
+
+def _merchant_category_instructions(similar_examples):
+    return (
+        "Extract a clean merchant name and a category from a raw bank/card "
+        "statement line. Strip transaction codes, store numbers, and "
+        "city/state codes from the merchant name. Prefer one of these "
+        "existing categories if it genuinely fits (not just loosely "
+        f"related - read each description):\n{_category_descriptions_block()}\n\n"
+        "If none of them genuinely fit, invent a short, clear, lowercase "
+        "category name instead of forcing a bad fit - a new category is "
+        "fine and will be added automatically."
+        f"{similar_examples}"
+    )
 
 
 def normalize_date(raw):
@@ -108,11 +168,16 @@ def normalize_date(raw):
     raise ValueError(f"Unrecognized date format: {raw!r}")
 
 
-def infer_merchant_and_category(raw_description, is_real_data):
+def infer_merchant_and_category(raw_description, household_id, is_real_data):
     """Turns a raw bank narrative (e.g. "EFTPOS WOOLWORTHS 2103 SYDNEY AU")
     into a clean merchant name and a best-guess category - lower confidence
     than a receipt's own itemized detail, since there's no receipt to check
     against (see source_type_dictionary in db/schema.sql).
+
+    Two grounding steps run before the actual categorization call:
+    category descriptions (not just bare codes) and a RAG retrieval of
+    this household's own similar already-categorized transactions - see
+    _merchant_category_instructions/_find_similar_examples.
 
     is_real_data is required, never defaulted - same guardrail pattern as
     household_id elsewhere in this project: a real household's real bank
@@ -120,16 +185,18 @@ def infer_merchant_and_category(raw_description, is_real_data):
     hard-coded fact about the caller (which stage subfolder a file came
     from - see stage_scanner.py), not an option that could be left unset
     and silently fall through to the cloud."""
+    similar_examples = _find_similar_examples(raw_description, household_id, is_real_data)
+    instructions = _merchant_category_instructions(similar_examples)
     if is_real_data:
-        return _infer_via_local_model(raw_description)
-    return _infer_via_cloud(raw_description)
+        return _infer_via_local_model(raw_description, instructions)
+    return _infer_via_cloud(raw_description, instructions)
 
 
-def _infer_via_cloud(raw_description):
+def _infer_via_cloud(raw_description, instructions):
     response = cloud_client.chat.completions.create(
         model=CLOUD_LLM_MODEL,
         messages=[
-            {"role": "system", "content": MERCHANT_CATEGORY_INSTRUCTIONS},
+            {"role": "system", "content": instructions},
             {"role": "user", "content": raw_description},
         ],
         response_format={
@@ -144,7 +211,7 @@ def _infer_via_cloud(raw_description):
     return json.loads(response.choices[0].message.content)
 
 
-def _infer_via_local_model(raw_description):
+def _infer_via_local_model(raw_description, instructions):
     """Ollama's OpenAI-compatible /v1 endpoint doesn't expose a way to
     disable qwen3's reasoning, which makes it minutes-per-transaction on a
     real bank statement (confirmed live: ~58s/transaction with reasoning
@@ -158,7 +225,7 @@ def _infer_via_local_model(raw_description):
             "think": False,
             "stream": False,
             "messages": [
-                {"role": "system", "content": MERCHANT_CATEGORY_INSTRUCTIONS},
+                {"role": "system", "content": instructions},
                 {"role": "user", "content": raw_description},
             ],
             "format": MERCHANT_CATEGORY_SCHEMA,
@@ -321,9 +388,19 @@ def process_bank_statement(household_id, path, is_real_data):
         for txn in batch:
             try:
                 date = normalize_date(txn["date"])
-                inferred = infer_merchant_and_category(txn["description"], is_real_data)
-                merchant = inferred["merchant"]
-                category = inferred["category"]
+                if txn.get("is_transfer"):
+                    # No LLM call for a transfer - it's excluded from every
+                    # calculation regardless of what category/merchant it
+                    # gets, so there's nothing to gain from guessing one
+                    # (and real transfer narratives make poor, inconsistent
+                    # merchant names - no point registering them as new
+                    # categories either).
+                    merchant = txn["description"][:100]
+                    category = "transfer"
+                else:
+                    inferred = infer_merchant_and_category(txn["description"], household_id, is_real_data)
+                    merchant = inferred["merchant"]
+                    category = inferred["category"]
 
                 dup = check_duplicate_expense(
                     household_id, merchant, date, txn["amount"], is_real_data=is_real_data,
@@ -337,6 +414,7 @@ def process_bank_statement(household_id, path, is_real_data):
                 write_expense_record(
                     household_id, expense_id, date, merchant, category, txn["description"], txn["amount"],
                     source_type="bank_statement", is_real_data=is_real_data, account=txn.get("account"),
+                    is_transfer=txn.get("is_transfer", False),
                 )
                 written += 1
                 batch_written += 1

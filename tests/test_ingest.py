@@ -178,7 +178,7 @@ def test_bank_statement_sends_arrival_and_processed_notifications(
     merchant_name = f"Test Merchant {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
         ingest, "infer_merchant_and_category",
-        lambda raw_description, is_real_data: {"merchant": merchant_name, "category": "groceries"},
+        lambda raw_description, household_id, is_real_data: {"merchant": merchant_name, "category": "groceries"},
     )
 
     notifications = []
@@ -229,7 +229,7 @@ def test_destination_table_is_set_even_with_multiple_transactions(
     calls = iter(merchant_names)
     monkeypatch.setattr(
         ingest, "infer_merchant_and_category",
-        lambda raw_description, is_real_data: {"merchant": next(calls), "category": "groceries"},
+        lambda raw_description, household_id, is_real_data: {"merchant": next(calls), "category": "groceries"},
     )
     monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
 
@@ -268,7 +268,7 @@ def test_account_column_is_captured_and_written(tmp_path, monkeypatch, cleanup_s
     merchant_name = f"Test Merchant {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
         ingest, "infer_merchant_and_category",
-        lambda raw_description, is_real_data: {"merchant": merchant_name, "category": "groceries"},
+        lambda raw_description, household_id, is_real_data: {"merchant": merchant_name, "category": "groceries"},
     )
 
     ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
@@ -299,7 +299,7 @@ def test_large_file_is_processed_in_batches_with_progress_notifications(
     calls = iter(merchant_names)
     monkeypatch.setattr(
         ingest, "infer_merchant_and_category",
-        lambda raw_description, is_real_data: {"merchant": next(calls), "category": "groceries"},
+        lambda raw_description, household_id, is_real_data: {"merchant": next(calls), "category": "groceries"},
     )
     batch_calls = []
     monkeypatch.setattr(
@@ -332,7 +332,7 @@ def test_failed_transactions_are_written_to_a_csv_not_scanned_for_ingestion(
     )
     monkeypatch.setattr(
         ingest, "infer_merchant_and_category",
-        lambda raw_description, is_real_data: (_ for _ in ()).throw(RuntimeError("boom")),
+        lambda raw_description, household_id, is_real_data: (_ for _ in ()).throw(RuntimeError("boom")),
     )
     failed_dir = tmp_path / "failed"
     monkeypatch.setattr(ingest, "FAILED_DIR", failed_dir)
@@ -360,7 +360,7 @@ def test_list_staged_files_returns_most_recent_first(tmp_path, monkeypatch, clea
     )
     monkeypatch.setattr(
         ingest, "infer_merchant_and_category",
-        lambda raw_description, is_real_data: {"merchant": "List Test Merchant", "category": "groceries"},
+        lambda raw_description, household_id, is_real_data: {"merchant": "List Test Merchant", "category": "groceries"},
     )
 
     ingest.process_bank_statement(HOUSEHOLD, path, is_real_data=False)
@@ -389,7 +389,7 @@ def test_real_bank_statement_same_file_reprocessed_does_not_duplicate(
     merchant = f"Real Dup Test {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
         ingest, "infer_merchant_and_category",
-        lambda raw_description, is_real_data: {"merchant": merchant, "category": "groceries"},
+        lambda raw_description, household_id, is_real_data: {"merchant": merchant, "category": "groceries"},
     )
     monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
 
@@ -418,7 +418,7 @@ def test_real_bank_statement_same_transaction_in_a_different_file_is_marked_dupl
     merchant = f"Real Dup Test {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
         ingest, "infer_merchant_and_category",
-        lambda raw_description, is_real_data: {"merchant": merchant, "category": "groceries"},
+        lambda raw_description, household_id, is_real_data: {"merchant": merchant, "category": "groceries"},
     )
     monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
 
@@ -452,14 +452,17 @@ def test_is_real_data_routes_to_local_model_never_cloud(monkeypatch):
     """is_real_data=True must never reach _infer_via_cloud, no matter what
     - this is the actual privacy guarantee (real bank data never touches
     a paid LLM), so it's asserted directly rather than trusting that
-    nobody changes the if/else later."""
+    nobody changes the if/else later. _find_similar_examples is stubbed
+    out here too - it's a RAG lookup, not part of what this test is
+    about, and would otherwise make a real embedding call."""
     cloud_calls = []
     local_calls = []
-    monkeypatch.setattr(ingest, "_infer_via_cloud", lambda d: cloud_calls.append(d) or {})
-    monkeypatch.setattr(ingest, "_infer_via_local_model", lambda d: local_calls.append(d) or {})
+    monkeypatch.setattr(ingest, "_find_similar_examples", lambda *args: "")
+    monkeypatch.setattr(ingest, "_infer_via_cloud", lambda d, instructions: cloud_calls.append(d) or {})
+    monkeypatch.setattr(ingest, "_infer_via_local_model", lambda d, instructions: local_calls.append(d) or {})
 
-    ingest.infer_merchant_and_category("real bank line", is_real_data=True)
-    ingest.infer_merchant_and_category("synthetic bank line", is_real_data=False)
+    ingest.infer_merchant_and_category("real bank line", HOUSEHOLD, is_real_data=True)
+    ingest.infer_merchant_and_category("synthetic bank line", HOUSEHOLD, is_real_data=False)
 
     assert local_calls == ["real bank line"]
     assert cloud_calls == ["synthetic bank line"]

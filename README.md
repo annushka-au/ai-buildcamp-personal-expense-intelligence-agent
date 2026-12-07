@@ -62,7 +62,9 @@ own typical spend in that category), and recurring charges - the
 Direction 3 "Dashboarding" view, sourced from the same
 `query_expenses`/`find_recurring_charges`/`get_budget_comparison`/
 `find_anomalies` calls the chat agent and `api.py` use, so none of the
-three (chat, Streamlit, React) can ever disagree. Every table has an
+three (chat, Streamlit, React) can ever disagree. Every section is a
+collapsible `st.expander` (expanded by default) so a long dashboard can
+be scanned or tidied up section by section. Every table has an
 **Export CSV** button (both UIs); the React dashboard also has an
 **Export PDF report** button that snapshots the whole dashboard (charts
 and tables) into a single-page PDF (`html2canvas-pro` + `jsPDF`, lazy-
@@ -246,7 +248,7 @@ an empty database).
 `.github/workflows/tests.yml` runs the full test suite on every push to
 `main` and every pull request: a `pgvector/pgvector:pg17` Postgres service,
 schema + staging SQL applied, `db/seed_expenses.py` run, then
-`uv run python -m pytest -v` - the same 85 tests, nothing mocked, that run
+`uv run python -m pytest -v` - the same 88 tests, nothing mocked, that run
 locally.
 
 Required repository secret: **`OPENAI_API_KEY`** (Settings → Secrets and
@@ -721,6 +723,36 @@ everyday account and a credit card feeding into the same export (or the
 same stage folder) can tell them apart without the merchant name alone
 having to imply it.
 
+**Internal transfers are flagged, not counted as spending.** Confirmed
+live against a real export: three rows moving money to a term deposit
+and two other own accounts ("WITHDRAWAL ONLINE 100201 TFR Savings Account"
+and similar) totalled $12,000 and inflated one month's reported spend
+~40x before this was caught. `bank_statement.py`'s `TRANSFER_PATTERN`
+(`TFR`/`transfer` as a whole word - the bank's own abbreviation) sets
+`is_transfer` on the parsed transaction; `write_expense_record` stores it
+without an LLM call (a transfer's narrative makes a poor, inconsistent
+merchant name, and the category doesn't matter once it's excluded from
+every calculation anyway). Transfers stay visible, tagged, in
+`query_expenses`' plain list (the dashboard's "All transactions for a
+month" table has an "Is_transfer" column) but are excluded from every
+aggregate: `query_expenses`' grouped/aggregate mode,
+`get_budget_comparison`, `find_anomalies`, `find_recurring_charges`, and
+`search_expenses`.
+
+**RAG-grounded category inference.** `infer_merchant_and_category`
+(`ingest.py`) used to show the model only a bare list of 7 category
+*codes* - "dining" alone reads as "anything food/shop-related" with no
+other grounding, which is how a hobby store and a variety store ended up
+miscategorized as `dining` in practice. Two grounding steps run before
+every categorization call now: the model is shown `category_dictionary`'s
+actual *descriptions* (not just codes), and a RAG retrieval
+(`_find_similar_examples`) surfaces up to 3 of this household's own
+already-categorized transactions whose text is closest (pgvector cosine
+distance) to the new one - concrete local precedent instead of guessing
+from a bare list. Confirmed live: "a variety store" (a variety store)
+went from `dining` to `household` once a previously-categorized general
+store (`Bunnings` → `household`) was available as a retrieved example.
+
 `db/staging.sql` (applied above, alongside `db/schema.sql`) adds:
 
 - **`status_dictionary`**, **`result_dictionary`**, and (from `schema.sql`)
@@ -752,7 +784,7 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 |---|---|---|
 | Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
 | Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
-| Testing | 4/4 | 85 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
+| Testing | 4/4 | 88 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
 | Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
