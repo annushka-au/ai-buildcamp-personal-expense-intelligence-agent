@@ -161,6 +161,28 @@ The complete path from a fresh clone to a running app:
 extracted from are still here and still run - see "Notebooks" below. They
 aren't needed to run the actual app.)
 
+## UI
+
+Two web UIs, both talking to the same backend (so they never disagree) -
+pick whichever fits what you're doing:
+
+| | Local | Via Docker |
+|---|---|---|
+| **Streamlit** (recommended - see "Try the Agent" below) | `localhost:8501` | `localhost:18501` |
+| **React** (see "API + React frontend" below) | `localhost:5173` | `localhost:15173` |
+
+**Streamlit is the recommended one** - it's the primary interface this
+project was actually designed and iterated against (the "Household HQ"
+visual direction, the shared sidebar, every feature built first). The
+React frontend is a second, independently-styled interface over the same
+`api.py` backend - complete and working, but not where new features land
+first.
+
+Docker's ports are deliberately offset from the local-dev ones (`18501`
+not `8501`, etc.) so both can run side by side without a port conflict -
+see "Docker" below for the full list (API, database, Mailpit included)
+and why.
+
 ## Try the Agent
 
 Run the interactive chat interface to test the agent:
@@ -1185,13 +1207,15 @@ not assumed from the point total alone).
 | Manual evaluation against the ground truth dataset | 2/2 | `evals/label_review.csv`'s 52/52 good/bad labels, with reasoning for each, were assigned by hand via `evals/label_evals.py` - see "Evaluation (Week 6)" above. |
 | User feedback is collected and documented | 1/1 | 👍/👎 buttons under every chat answer (`views/chat.py`'s `render_feedback`), logged as a `user_feedback` Logfire event nested in the same trace as the question - see "Try the Agent" above. Verified live: both an upvote and a downvote, visible in `evals/results_from_feedback.json` once pulled. |
 | Logs can be automatically turned into a ground-truth dataset for evaluation | 2/2 | `evals/build_from_feedback.py` queries Logfire for `user_feedback` events and turns them into a judge-ready dataset, then runs `evals/judge.py` on it automatically - no hand-written scenario involved. Verified end to end: a real downvote became a judged scenario in one command. Real-household feedback is excluded by construction (`build_dataset()` drops `is_real_data=True` rows before anything is written to a tracked file) - verified live with one demo-data and one real-data feedback event in the same session. Pure-function coverage in `tests/test_build_from_feedback.py`. |
-| Containerization: Docker/docker-compose for all dependencies | 1/1 | Every runtime dependency is containerized in `docker-compose.yml` - `db` (Postgres+pgvector), `api`, `app`, `frontend`, `mailpit` - see "Docker" above. |
-| `docker-compose up` starts the entire system | 2/2 | `docker compose up -d` (no service names needed) brings up `db`, `api`, `app`, `frontend`, and `mailpit` together - verified live, all five reach `Running`/`Healthy` with clean logs. **Found and fixed re-checking this:** a fresh `--no-cache` rebuild (not done since before this session's receipt removal) revealed `Dockerfile` still `COPY`ing two deleted files (`classify.py`, `receipt_extraction.py` - a real rebuild would fail outright) and missing `views/`, `assets/`, `dashboard_style.py`, `notifications.py` entirely, which silently broke the mascot image and the whole Ask AI page inside the container. Also found `embeddings.py`'s direct `httpx` usage was never a declared dependency (`uv add httpx`), and `agent.py`'s local-model client was hardcoded to `localhost` - unreachable from inside a container, breaking real-data mode under Docker specifically - fixed via `OLLAMA_BASE_URL` + `docker-compose.yml`'s `host.docker.internal` wiring. Re-verified after every fix: rebuilt, loaded both pages in a real browser (mascot + Ask AI rendering correctly), and called the agent directly inside the `app` container in real-data mode, confirming it reaches the host's Ollama and returns a correct, zero-cost answer. |
+| Containerization: Docker/docker-compose for all dependencies | 1/1 | Every runtime dependency is containerized in `docker-compose.yml` - `db` (Postgres+pgvector), `api`, `app`, `frontend`, `watcher`, `mailpit` - see "Docker" above. |
+| `docker-compose up` starts the entire system | 2/2 | `docker compose up -d` (no service names needed) brings up `db`, `api`, `app`, `frontend`, `watcher`, and `mailpit` together - verified live, all six reach `Running`/`Healthy` with clean logs. **Found and fixed re-checking this:** a fresh `--no-cache` rebuild (not done since before this session's receipt removal) revealed `Dockerfile` still `COPY`ing two deleted files (`classify.py`, `receipt_extraction.py` - a real rebuild would fail outright) and missing `views/`, `assets/`, `dashboard_style.py`, `notifications.py` entirely, which silently broke the mascot image and the whole Ask AI page inside the container. Also found `embeddings.py`'s direct `httpx` usage was never a declared dependency (`uv add httpx`), and `agent.py`'s local-model client was hardcoded to `localhost` - unreachable from inside a container, breaking real-data mode under Docker specifically - fixed via `OLLAMA_BASE_URL` + `docker-compose.yml`'s `host.docker.internal` wiring. Re-verified after every fix: rebuilt, loaded both pages in a real browser (mascot + Ask AI rendering correctly), and called the agent directly inside the `app` container in real-data mode, confirming it reaches the host's Ollama and returns a correct, zero-cost answer. |
 | Makefile | 1/1 | `Makefile` with `help`/`install`/`app`/`api`/`frontend`/`db-schema`/`db-seed`/`db-reset`/`docker-up`/`docker-seed`/`docker-down`/`test`/`test-judge`/`evals`/`eval-retrieval`/`eval-feedback` targets, wrapping every command already documented elsewhere in this README. Didn't exist before this criterion was checked - added and verified (`make help`, `make test`) rather than claimed. |
 | Dependency management and virtual environment | 1/1 | `uv` throughout - `pyproject.toml` + `uv.lock`, `uv sync`, `uv run ...` for every command in this README. |
 | CI/CD for tests, evaluations, and/or deployment | 2/2 | `.github/workflows/tests.yml` runs the full 94-test suite (nothing mocked, including the LLM-judge test) against a real Postgres service on every push/PR - see "CI/CD" above. |
+| There is a UI for the agent, either terminal or web | 1/1 | Two independent, complete web UIs over the same backend - Streamlit (`app.py`, recommended, the primary one this project was actually built and iterated against) and React (`frontend/` + `api.py`) - see the new "UI" section above for ports/recommendation, "Try the Agent" and "API + React frontend" for detail. |
+| The application is deployed to the cloud | 0/2 | **Declined, not attempted.** Deliberately out of scope for this submission - a real deployment of a Postgres+pgvector+Ollama-dependent app has real ongoing hosting cost and maintenance for a 2-point bonus on a project already pushed hard elsewhere; the rubric itself frames these as optional future improvements, not expected. Everything runs locally/in CI/via Docker instead - see "Reproducibility" above. |
 
-**Bonus so far: 14/14** on the items scored against above.
+**Bonus so far: 15/17** on the items scored against above.
 
 ### Bonus items
 
