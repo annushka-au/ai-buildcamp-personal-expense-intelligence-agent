@@ -379,6 +379,44 @@ def query_expenses(household_id, filters=None, group_by=None, aggregate=None, is
     ]
 
 
+def get_top_expenses(household_id, n=5, filters=None, is_real_data=False):
+    """The N single largest individual transactions, sorted by amount -
+    for "biggest/largest/highest single expense" questions, where
+    query_expenses's grouped SUM (highest-spending *merchant*, not
+    transaction) or search_expenses (semantic, not sorted by amount) would
+    silently answer a different question. is_transfer rows are excluded,
+    same reasoning as query_expenses's aggregate branch - an internal
+    transfer between this household's own accounts isn't a real expense,
+    however large."""
+    table = EXPENSE_TABLES[is_real_data]
+    filters = filters or {}
+    category = filters.get("category")
+    date_from = filters.get("date_from")
+    date_to = filters.get("date_to")
+
+    clauses = ["household_id = %s", "NOT is_transfer"]
+    params = [household_id]
+    if category:
+        clauses.append("LOWER(category) = LOWER(%s)")
+        params.append(category)
+    if date_from:
+        clauses.append("date >= %s::date")
+        params.append(date_from)
+    if date_to:
+        clauses.append("date <= %s::date")
+        params.append(date_to)
+    where_sql = f"WHERE {' AND '.join(clauses)}"
+
+    with db_connection.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            f"SELECT id, date, merchant, category, description, total, account, is_transfer "
+            f"FROM {table} {where_sql} ORDER BY total DESC LIMIT %s",
+            params + [n],
+        )
+        rows = cur.fetchall()
+    return [_row_to_record(r) for r in rows]
+
+
 def find_recurring_charges(
     household_id, min_occurrences=2, amount_tolerance_pct=10, category=None, is_real_data=False,
 ):
@@ -605,6 +643,32 @@ TOOL_SCHEMAS = [
     },
     {
         "type": "function",
+        "name": "get_top_expenses",
+        "description": (
+            "The N single largest individual transactions, sorted by amount - "
+            "deterministic, not a sum or an average. Use this for "
+            "'biggest/largest/highest single expense' questions. Never use "
+            "query_expenses's grouped sum for this (that finds the highest-"
+            "spending *merchant* overall, not one transaction) and never "
+            "search_expenses (semantic similarity, not sorted by amount)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "n": {"type": "integer", "default": 5},
+                "filters": {
+                    "type": "object",
+                    "properties": {
+                        "category": {"type": "string"},
+                        "date_from": {"type": "string", "description": "YYYY-MM-DD"},
+                        "date_to": {"type": "string", "description": "YYYY-MM-DD"},
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
         "name": "find_recurring_charges",
         "description": (
             "Groups transactions by merchant across months and flags ones "
@@ -677,6 +741,7 @@ TOOL_SCHEMAS = [
 TOOL_FUNCTIONS = {
     "search_expenses": search_expenses,
     "query_expenses": query_expenses,
+    "get_top_expenses": get_top_expenses,
     "find_recurring_charges": find_recurring_charges,
     "read_uploaded_document": read_uploaded_document,
     "check_duplicate_expense": check_duplicate_expense,
@@ -726,6 +791,13 @@ Tool selection rules - follow these exactly:
 - Use `query_expenses` whenever the answer needs an exact calculation or a
   complete, deterministic match: totals, month-over-month comparisons,
   category breakdowns, or checking for a specific charge.
+- Use `get_top_expenses` for "biggest/largest/highest single expense"
+  questions - never `query_expenses`'s `group_by="merchant"` sum for this
+  (that answers a different question: highest-spending merchant overall,
+  not one transaction) and never `search_expenses` (semantic similarity,
+  not sorted by amount). `get_top_expenses` returns the real top N
+  transactions sorted by amount - read the actual numbers it returns
+  rather than inferring an answer from a different tool's output.
 - Use `find_recurring_charges` for questions about subscriptions or
   repeated/recurring bills, including ones that might not be labelled
   "subscriptions". Call it once without a `category` filter first - it
