@@ -77,7 +77,13 @@ CREATE TABLE staged_files (
     processing_ended_at    TIMESTAMPTZ,
 
     result                 TEXT REFERENCES result_dictionary(code),
+    -- Exactly one of these is set on success, matching which table the
+    -- record landed in (expenses = synthetic/demo, real_expenses = a
+    -- real household's real data - see db/schema.sql, agent.py's
+    -- EXPENSE_TABLES). Two nullable FKs rather than one, because a
+    -- single column can't reference two different tables in Postgres.
     expense_id             TEXT REFERENCES expenses(id),
+    real_expense_id        TEXT REFERENCES real_expenses(id),
     notes                  TEXT,
 
     CHECK (processing_ended_at IS NULL OR processing_started_at IS NOT NULL),

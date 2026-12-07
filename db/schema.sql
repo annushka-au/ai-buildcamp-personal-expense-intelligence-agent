@@ -107,3 +107,41 @@ CREATE TABLE IF NOT EXISTS budgets (
     monthly_amount NUMERIC(10, 2) NOT NULL CHECK (monthly_amount >= 0),
     PRIMARY KEY (household_id, category)
 );
+
+-- ---------------------------------------------------------------------
+-- real_expenses: a real household's real transactions, completely
+-- separate from `expenses` (which holds the seeded synthetic/demo
+-- dataset) - not a view, not a shared column, a genuinely different
+-- table, so a real household's data can never be joined, searched, or
+-- aggregated together with demo data by accident.
+--
+-- The one structural difference from `expenses`: embedding is vector(768)
+-- (Ollama's nomic-embed-text), not vector(1536) (OpenAI's
+-- text-embedding-3-small) - see embeddings.py. A real household's real
+-- bank/receipt text must never reach a paid cloud LLM, including for
+-- embedding, so it needs its own local-model-sized column, not a cast of
+-- the cloud one. The two vector spaces are never compared to each other.
+-- ---------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS real_expenses (
+    id           TEXT PRIMARY KEY,
+    household_id TEXT NOT NULL REFERENCES households(id),
+    date         DATE NOT NULL,
+    merchant     VARCHAR(100) NOT NULL,
+    category     VARCHAR(20) NOT NULL CHECK (category IN (
+                     'dining', 'groceries', 'health', 'household',
+                     'subscriptions', 'transport', 'utilities'
+                 )),
+    description  TEXT NOT NULL,
+    total        NUMERIC(10, 2) NOT NULL CHECK (total >= 0),
+    source_type  TEXT NOT NULL DEFAULT 'receipt' REFERENCES source_type_dictionary(code),
+    embedding    vector(768),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_real_expenses_date      ON real_expenses (date);
+CREATE INDEX IF NOT EXISTS idx_real_expenses_category  ON real_expenses (category);
+CREATE INDEX IF NOT EXISTS idx_real_expenses_merchant  ON real_expenses (merchant);
+CREATE INDEX IF NOT EXISTS idx_real_expenses_household ON real_expenses (household_id);
+CREATE INDEX IF NOT EXISTS idx_real_expenses_embedding ON real_expenses
+    USING hnsw (embedding vector_cosine_ops);

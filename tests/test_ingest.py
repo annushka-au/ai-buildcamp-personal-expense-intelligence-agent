@@ -14,8 +14,9 @@ import uuid
 
 import pytest
 
+import agent
 import ingest
-from agent import db_connection, write_expense_record
+from agent import check_duplicate_expense, db_connection, write_expense_record
 
 HOUSEHOLD = "household-1"
 
@@ -27,12 +28,14 @@ def cleanup_staged():
     with db_connection.cursor() as cur:
         for file_name in file_names:
             cur.execute(
-                "DELETE FROM staged_files WHERE file_name = %s RETURNING expense_id",
+                "DELETE FROM staged_files WHERE file_name = %s RETURNING expense_id, real_expense_id",
                 (file_name,),
             )
-            for (expense_id,) in cur.fetchall():
+            for (expense_id, real_expense_id) in cur.fetchall():
                 if expense_id:
                     cur.execute("DELETE FROM expenses WHERE id = %s", (expense_id,))
+                if real_expense_id:
+                    cur.execute("DELETE FROM real_expenses WHERE id = %s", (real_expense_id,))
 
 
 def _fake_extraction(merchant, txn_date, total, needs_human_review=False):
@@ -221,6 +224,41 @@ def test_is_real_data_routes_to_local_model_never_cloud(monkeypatch):
 
     assert local_calls == ["real bank line"]
     assert cloud_calls == ["synthetic bank line"]
+
+
+def test_is_real_data_writes_to_real_expenses_with_local_embedding(monkeypatch):
+    """A real household's real data must land in real_expenses, embedded
+    via the local model (vector(768)) - never in expenses (vector(1536),
+    the synthetic/demo table). embed_text_local is mocked here purely for
+    test speed/determinism (no live Ollama dependency in the normal test
+    run); test_notifications.py-style tests already prove the Ollama HTTP
+    call shape elsewhere."""
+    monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.0] * 768)
+
+    merchant = f"Real Test Merchant {uuid.uuid4().hex[:8]}"
+    expense_id = f"test-real-{uuid.uuid4().hex[:8]}"
+    write_expense_record(
+        HOUSEHOLD, expense_id, "2026-12-01", merchant, "groceries", "test", 10.0,
+        source_type="bank_statement", is_real_data=True,
+    )
+    try:
+        with db_connection.cursor() as cur:
+            cur.execute(
+                "SELECT vector_dims(embedding) FROM real_expenses WHERE id = %s", (expense_id,),
+            )
+            assert cur.fetchone()[0] == 768
+
+            cur.execute("SELECT count(*) FROM expenses WHERE id = %s", (expense_id,))
+            assert cur.fetchone()[0] == 0
+
+        dup = check_duplicate_expense(HOUSEHOLD, merchant, "2026-12-01", 10.0, is_real_data=True)
+        assert dup["is_duplicate"] is True
+
+        not_real = check_duplicate_expense(HOUSEHOLD, merchant, "2026-12-01", 10.0, is_real_data=False)
+        assert not_real["is_duplicate"] is False
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute("DELETE FROM real_expenses WHERE id = %s", (expense_id,))
 
 
 def test_bank_statement_parse_failure_still_sends_both_notifications(

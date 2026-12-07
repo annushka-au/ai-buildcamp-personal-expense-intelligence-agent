@@ -172,16 +172,20 @@ def _stage_file(household_id, file_name, source_type):
         return cur.fetchone()[0]
 
 
-def _finish_staging(staged_id, result, expense_id=None, notes=None):
+def _finish_staging(staged_id, result, expense_id=None, real_expense_id=None, notes=None):
+    """expense_id and real_expense_id are separate nullable FK columns
+    (one into `expenses`, one into `real_expenses` - a single column
+    can't reference two different tables); at most one is ever set,
+    matching whichever table write_expense_record actually wrote to."""
     with db_connection.cursor() as cur:
         cur.execute(
             """
             UPDATE staged_files
             SET status = 'processed', processing_ended_at = now(),
-                result = %s, expense_id = %s, notes = %s
+                result = %s, expense_id = %s, real_expense_id = %s, notes = %s
             WHERE id = %s
             """,
-            (result, expense_id, notes, staged_id),
+            (result, expense_id, real_expense_id, notes, staged_id),
         )
 
 
@@ -258,7 +262,9 @@ def process_bank_statement(household_id, path, is_real_data):
             merchant = inferred["merchant"]
             category = inferred["category"]
 
-            dup = check_duplicate_expense(household_id, merchant, date, txn["amount"])
+            dup = check_duplicate_expense(
+                household_id, merchant, date, txn["amount"], is_real_data=is_real_data,
+            )
             if dup["is_duplicate"]:
                 duplicates += 1
                 continue
@@ -266,7 +272,7 @@ def process_bank_statement(household_id, path, is_real_data):
             expense_id = f"bank-{uuid.uuid4().hex[:8]}"
             write_expense_record(
                 household_id, expense_id, date, merchant, category, txn["description"], txn["amount"],
-                source_type="bank_statement",
+                source_type="bank_statement", is_real_data=is_real_data,
             )
             written += 1
             last_expense_id = expense_id
@@ -288,10 +294,12 @@ def process_bank_statement(household_id, path, is_real_data):
         f"{len(transactions)} transaction(s): {written} written, "
         f"{duplicates} duplicate(s), {failed} failed."
     )
+    single_id = last_expense_id if written == 1 else None
     _finish_staging(
         staged_id,
         result,
-        expense_id=last_expense_id if written == 1 else None,
+        expense_id=None if is_real_data else single_id,
+        real_expense_id=single_id if is_real_data else None,
         notes=notes,
     )
     notify_file_processed(file_name, household_id, result, notes)

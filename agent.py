@@ -30,7 +30,7 @@ from openai import OpenAI
 from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 
-from embeddings import embed_text, expense_embedding_text
+from embeddings import embed_text, embed_text_local, expense_embedding_text
 from guardrails import (
     check_write_allowed,
     detect_prompt_injection,
@@ -376,19 +376,33 @@ def read_uploaded_document(household_id, document_id):
     }
 
 
-def check_duplicate_expense(household_id, merchant, date, total):
+# Which physical table backs a record, by provenance - see db/schema.sql's
+# real_expenses. A real household's real data is never comparable to (or
+# stored alongside) the seeded synthetic/demo dataset, so this is a second
+# table, not a column, and which one is used is resolved from a fixed
+# dict here in code - never from a string an LLM or caller could supply.
+EXPENSE_TABLES = {False: "expenses", True: "real_expenses"}
+
+
+def check_duplicate_expense(household_id, merchant, date, total, is_real_data=False):
     """Checks whether a near-identical expense already exists, to avoid
     double-counting a receipt that was uploaded more than once.
 
     Scoped to one household - two households legitimately can (and in the
     seeded demo data, do) have a near-identical transaction with the same
     merchant/date/total, and that must never flag as a cross-household
-    duplicate."""
+    duplicate.
+
+    is_real_data defaults to False (checks `expenses`) so every existing
+    caller - the interactive chat-upload flow, every pre-existing test -
+    keeps today's behavior unchanged; ingest.py's real-bank-data branch is
+    the only caller that passes True."""
+    table = EXPENSE_TABLES[is_real_data]
     with db_connection.cursor(row_factory=dict_row) as cur:
         cur.execute(
-            """
+            f"""
             SELECT id, date, merchant, category, description, total
-            FROM expenses
+            FROM {table}
             WHERE household_id = %s
                 AND LOWER(merchant) = LOWER(%s) AND date = %s::date AND abs(total - %s) < 0.01
             LIMIT 1
@@ -401,23 +415,36 @@ def check_duplicate_expense(household_id, merchant, date, total):
     return {"is_duplicate": False}
 
 
-def write_expense_record(household_id, id, date, merchant, category, description, total, source_type="receipt"):
-    """Persists a structured expense record extracted from a document."""
+def write_expense_record(
+    household_id, id, date, merchant, category, description, total,
+    source_type="receipt", is_real_data=False,
+):
+    """Persists a structured expense record extracted from a document.
+
+    is_real_data (default False, same reasoning as check_duplicate_expense
+    above) decides both the table (EXPENSE_TABLES) and which model embeds
+    the text: real data is embedded locally via Ollama (embed_text_local,
+    never leaves localhost) into real_expenses' vector(768) column;
+    synthetic/demo data is embedded via OpenAI (embed_text) into
+    expenses' vector(1536) column, exactly as before this parameter
+    existed."""
     invalid = validate_expense_fields(category, total)
     if invalid:
         return invalid
 
-    embedding = embed_text(openai_client, expense_embedding_text(merchant, category, description))
+    table = EXPENSE_TABLES[is_real_data]
+    text = expense_embedding_text(merchant, category, description)
+    embedding = embed_text_local(text) if is_real_data else embed_text(openai_client, text)
 
     with db_connection.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM expenses WHERE id = %s", (id,))
+        cur.execute(f"SELECT COUNT(*) FROM {table} WHERE id = %s", (id,))
         if cur.fetchone()[0]:
-            cur.execute("SELECT COUNT(*) FROM expenses WHERE household_id = %s", (household_id,))
+            cur.execute(f"SELECT COUNT(*) FROM {table} WHERE household_id = %s", (household_id,))
             id = f"{id}-{cur.fetchone()[0] + 1}"
 
         cur.execute(
-            """
-            INSERT INTO expenses (id, date, merchant, category, description, total, source_type, embedding, household_id)
+            f"""
+            INSERT INTO {table} (id, date, merchant, category, description, total, source_type, embedding, household_id)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (id, date, merchant, category, description, total, source_type, embedding, household_id),

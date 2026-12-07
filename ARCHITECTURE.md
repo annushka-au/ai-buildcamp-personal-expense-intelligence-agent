@@ -154,6 +154,16 @@ household's data no matter how a question is phrased. See README.md's
 "Multi-household support" for the isolation guarantees this actually
 proves (and what it deliberately doesn't - real authentication).
 
+**Real vs. synthetic data is a second, orthogonal isolation axis - by
+table, not just by row.** `real_expenses` (a real household's real bank/
+receipt data, `vector(768)` local embeddings) and `expenses` (the seeded
+synthetic/demo dataset, `vector(1536)` OpenAI embeddings) are physically
+separate tables, not a shared one filtered by a column - `write_expense_record`/
+`check_duplicate_expense` take `is_real_data` (default `False`) and
+resolve both the table and the embedding model from `agent.py`'s
+`EXPENSE_TABLES` dict. See README.md's "Local-only processing for real
+bank data".
+
 ## UI layer
 
 **Two interfaces, sharing one API-equivalent surface:**

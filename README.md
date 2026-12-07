@@ -235,7 +235,7 @@ an empty database).
 `.github/workflows/tests.yml` runs the full test suite on every push to
 `main` and every pull request: a `pgvector/pgvector:pg17` Postgres service,
 schema + staging SQL applied, `db/seed_expenses.py` run, then
-`uv run python -m pytest -v` - the same 67 tests, nothing mocked, that run
+`uv run python -m pytest -v` - the same 68 tests, nothing mocked, that run
 locally.
 
 Required repository secret: **`OPENAI_API_KEY`** (Settings → Secrets and
@@ -519,7 +519,12 @@ also creates `households` (`id`, `name`), seeded with `household-1` and
 `household-2` - see "Multi-household support" above - and `budgets`
 (`household_id`, `category`, `monthly_amount`), one monthly target per
 category per household, seeded by `db/seed_expenses.py` alongside the
-expense data and used by the dashboard's budget-vs-actual view.
+expense data and used by the dashboard's budget-vs-actual view. It also
+creates `real_expenses` - same shape as `expenses`, except `embedding` is
+`vector(768)` instead of `vector(1536)` - a real household's real data,
+kept in a genuinely separate table rather than a shared column, so it's
+never comparable to or mixed with the seeded synthetic/demo dataset. See
+"Local-only processing for real bank data" below.
 
 Connection details (host/port/credentials) are intentionally not covered
 here or committed anywhere in this repo - keep those in your own local
@@ -582,13 +587,34 @@ same code-bound-guardrail pattern this project already uses for
 is a hard fact about which folder a file came from, never a setting that
 could be left wrong and silently fall through to the cloud.
 
-**What this doesn't (yet) cover:** `write_expense_record`'s embedding call
-(for pgvector semantic search) always uses real OpenAI's
-`text-embedding-3-small`, for both `real/` and `synthetic/` files - a local
-embedding model would have a different vector dimension than the
-`vector(1536)` column pgvector is built on, so that part still sends the
-*cleaned* merchant/category/description (not the raw CSV line) to OpenAI
-regardless of which branch inferred it.
+**Embeddings follow the same split, into two separate tables, not just two
+columns.** A real household's real data and the seeded synthetic/demo
+dataset live in **physically separate tables** - `real_expenses` and
+`expenses` - so they can never be joined, searched, or aggregated together
+by accident, and so each can use its own embedding model's vector size
+(pgvector requires a fixed dimension per column; OpenAI's
+`text-embedding-3-small` and Ollama's `nomic-embed-text` don't produce
+comparable vectors, let alone same-sized ones):
+
+- `real_expenses.embedding` is `vector(768)` (`nomic-embed-text` via
+  Ollama's native `/api/embed` - requires `ollama pull nomic-embed-text`).
+  This call never leaves `localhost`.
+- `expenses.embedding` is `vector(1536)` (OpenAI's
+  `text-embedding-3-small`, exactly as before this split existed).
+
+`write_expense_record`/`check_duplicate_expense` take `is_real_data`
+(default `False`, so the interactive chat-upload flow and every
+pre-existing test keep writing to `expenses` unchanged) and resolve both
+the table and the embedding model from it - `agent.py`'s `EXPENSE_TABLES`
+dict, never a table name an LLM or caller could supply directly.
+
+**Not yet wired up:** the live chat agent, Streamlit, and the React
+dashboard still only ever read `expenses` - `query_expenses`,
+`search_expenses`, `find_recurring_charges`, `get_budget_comparison`, and
+`find_anomalies` haven't been pointed at `real_expenses` yet. Real bank
+data lands safely in its own table today, but isn't yet answerable from
+the chat/dashboard UIs - that's a deliberate follow-up, not an oversight,
+since it decides which table is the default for day-to-day use.
 
 **Email notifications (bank-statement flow only, for now).**
 `notifications.py` sends two emails per bank-statement CSV: one the
@@ -640,7 +666,7 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 |---|---|---|
 | Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
 | Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
-| Testing | 4/4 | 67 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
+| Testing | 4/4 | 68 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
 | Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
