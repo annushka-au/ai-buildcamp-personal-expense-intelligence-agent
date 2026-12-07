@@ -8,6 +8,7 @@ fixed top-5 by total: Bunnings $648.00, Qantas $389.00, Coles $156.80,
 Kmart $149.00, Origin Energy $122.50 (September bill).
 """
 
+import os
 import uuid
 
 import pytest
@@ -72,6 +73,10 @@ def test_household_isolation():
     )
 
 
+@pytest.mark.skipif(
+    os.environ.get("CI") == "true",
+    reason="needs a local Ollama server (embed_text_local) - not available on the CI runner",
+)
 def test_is_real_data_routes_to_the_real_expenses_table_not_demo(cleanup_real_expense):
     # A huge real_expenses row (bigger than anything in the demo data)
     # must only ever show up with is_real_data=True - proves the two
