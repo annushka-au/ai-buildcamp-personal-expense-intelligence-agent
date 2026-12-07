@@ -9,6 +9,8 @@ functions the chat agent and api.py's /dashboard both use - so chat,
 Streamlit, and React can never disagree about what the data says.
 """
 
+import calendar
+
 import pandas as pd
 import streamlit as st
 
@@ -52,6 +54,41 @@ if by_month:
     st.line_chart(df["value"])
 
 budget = get_budget_comparison(household_id, is_real_data=is_real_data)
+
+st.subheader("All transactions for a month")
+available_months = [m["group"] for m in by_month]
+if available_months:
+    # Defaults to the same auto-selected month get_budget_comparison
+    # below picks, so the two sections agree unless you deliberately
+    # look at a different month.
+    default_month = budget["month"] if budget["month"] in available_months else available_months[-1]
+    selected_month = st.selectbox(
+        "Month", sorted(available_months, reverse=True),
+        index=sorted(available_months, reverse=True).index(default_month),
+        key="transactions_month",
+    )
+    year, month_num = (int(p) for p in selected_month.split("-"))
+    last_day = calendar.monthrange(year, month_num)[1]
+    month_transactions = query_expenses(
+        household_id,
+        filters={"date_from": f"{selected_month}-01", "date_to": f"{selected_month}-{last_day:02d}"},
+        is_real_data=is_real_data,
+    )
+    month_total = sum(t["total"] for t in month_transactions)
+    st.caption(f"{len(month_transactions)} transaction(s), ${month_total:,.2f} total")
+    if month_transactions:
+        transactions_df = pd.DataFrame(month_transactions)[
+            ["date", "merchant", "category", "description", "total"]
+        ].rename(columns=lambda c: c.capitalize())
+        st.dataframe(transactions_df, hide_index=True)
+        st.download_button(
+            "⬇ Export CSV", transactions_df.to_csv(index=False),
+            file_name=f"transactions-{selected_month}.csv", mime="text/csv", key="export_transactions",
+        )
+    else:
+        st.info(f"No transactions found for {selected_month}.")
+else:
+    st.info("No expense records yet.")
 st.subheader(f"Budget vs. actual ({budget['month']})" if budget["month"] else "Budget vs. actual")
 if budget["categories"]:
     table = pd.DataFrame([
