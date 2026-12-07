@@ -151,14 +151,31 @@ with st.expander("Spend by category", expanded=True):
         cat_df = cat_df.sort_values("Total", ascending=False)
         cat_df["% of total"] = (cat_df["Total"] / cat_df["Total"].sum() * 100).round(1)
 
+        # Fold anything past the fixed 8-hue ceiling into "Other" for the
+        # PIE only (dataviz skill: never cram more series than the token
+        # ceiling into one pie - a real household's data had 26 discovered
+        # categories, which crammed into one pie as unreadable sub-1%
+        # slivers with overlapping labels). The table/search below still
+        # shows every category - only the chart folds.
+        cat_pie_df = cat_df[["Category", "Total"]].copy()
+        if len(cat_pie_df) > len(CATEGORY_HUES):
+            head = cat_pie_df.iloc[: len(CATEGORY_HUES) - 1]
+            other_total = cat_pie_df.iloc[len(CATEGORY_HUES) - 1 :]["Total"].sum()
+            cat_pie_df = pd.concat(
+                [head, pd.DataFrame([{"Category": "Other", "Total": other_total}])],
+                ignore_index=True,
+            )
+        cat_pie_color_map = category_color_map([c for c in cat_pie_df["Category"] if c != "Other"])
+        cat_pie_color_map["Other"] = "#9a9a9a"  # neutral gray, not a competing categorical hue
+
         col_chart, col_table = st.columns([1, 1])
         with col_chart:
             # Fixed per-category colors (not Plotly's auto-generated,
             # re-shuffled-per-render default) - a category keeps the same
             # color everywhere on this page, every time.
             fig = px.pie(
-                cat_df, names="Category", values="Total",
-                color="Category", color_discrete_map=category_color_map(cat_df["Category"]),
+                cat_pie_df, names="Category", values="Total",
+                color="Category", color_discrete_map=cat_pie_color_map,
             )
             # A legend must always be visible next to the pie, not just
             # implied by slice color - placed below the pie (horizontal)
