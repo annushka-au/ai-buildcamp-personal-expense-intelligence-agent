@@ -22,8 +22,8 @@ period_label = f"Period: {all_months[0]} to {all_months[-1]}" if all_months else
 st.caption(f"{period_label} (scans this household's whole history, not just one month)")
 # Much wider than the function's own default (10%) - confirmed live
 # against a real export: gas/electricity bills from the same biller
-# ranged from $95.00 to $450.00 across a year (seasonal usage), so even
-# 50% still split one biller into two "different" groups. 100% correctly
+# varied substantially across a year (seasonal usage), so even 50% still
+# split one biller into two "different" groups. 100% correctly
 # merges all of a real household's utility bills under one merchant -
 # the tradeoff is a couple of noisier matches elsewhere (generic
 # payment-reference "merchants" like "CC PAYMENT" clustering by

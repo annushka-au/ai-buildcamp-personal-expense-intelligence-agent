@@ -106,10 +106,10 @@ def _find_similar_examples(raw_description, household_id, is_real_data):
     """RAG step: retrieves up to SIMILAR_EXAMPLES_LIMIT already-categorized
     transactions for this household whose text is closest (pgvector
     cosine distance) to this raw bank line, so the model has concrete
-    local precedent - e.g. a general-merchandise store that reads like
-    "a variety store" can be nudged toward "household" by seeing that a
-    similar store was already categorized that way, instead of guessing
-    from the bare category list alone. Household-scoped, same isolation
+    local precedent - e.g. a general-merchandise variety store can be
+    nudged toward "household" by seeing that a similar store was already
+    categorized that way, instead of guessing from the bare category list
+    alone. Household-scoped, same isolation
     guarantee as every other tool in this project. Returns "" on a cold
     start (table empty) or an embedding failure - this is a grounding
     nudge, not a hard dependency, so a failure here must never block

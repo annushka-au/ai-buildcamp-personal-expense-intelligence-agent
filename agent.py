@@ -446,12 +446,11 @@ def find_recurring_charges(
         documents = [_row_to_record(r) for r in cur.fetchall()]
 
     # Grouped by a normalized key (stripped, lowercased), not the raw
-    # merchant string - confirmed live against a real export: "example health fund
-    # australia" and "EXAMPLE HEALTH FUND" are the same real-world merchant
-    # (inconsistent casing straight from LLM extraction across different
-    # transactions) but counted as two separate recurring charges under
-    # exact-string grouping, splitting one clear pattern into two
-    # confusing ones.
+    # merchant string - confirmed live against a real export: the same
+    # real-world merchant showed up with inconsistent casing across
+    # different transactions (straight from LLM extraction) but got
+    # counted as two separate recurring charges under exact-string
+    # grouping, splitting one clear pattern into two confusing ones.
     by_merchant = {}
     for r in documents:
         key = r["merchant"].strip().lower()
@@ -471,8 +470,8 @@ def find_recurring_charges(
             continue
         results.append({
             # Display casing from the earliest matching transaction, not
-            # the normalized grouping key - "Example Health Fund" reads better
-            # than "example health fund".
+            # the normalized grouping key - "Origin Energy" reads better
+            # than "origin energy".
             "merchant": close[0]["merchant"],
             "category": close[0]["category"],
             "occurrences": [{"date": t["date"], "total": t["total"]} for t in close],

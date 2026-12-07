@@ -172,11 +172,12 @@ def test_search_expenses_is_real_data_only_sees_real_expenses(real_expense_rows)
 
 
 def test_is_transfer_is_visible_in_the_ledger_but_excluded_from_calculations(monkeypatch):
-    """Confirmed live against a real export: three internal-transfer rows
-    (to a term deposit and two other own accounts) totalled $12,000 and
-    inflated one month's reported "spend" ~40x before this was caught.
-    is_transfer rows must still show up in query_expenses' plain list
-    (the ledger - tagged, not hidden) but never in any aggregate."""
+    """Confirmed live against a real export: a handful of internal-transfer
+    rows (to a term deposit and other own accounts) totalled far more than
+    a normal month's spending and inflated the reported total dramatically
+    before this was caught. is_transfer rows must still show up in
+    query_expenses' plain list (the ledger - tagged, not hidden) but
+    never in any aggregate."""
     monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
 
     normal_id = f"test-normal-{uuid.uuid4().hex[:8]}"
@@ -218,16 +219,16 @@ def test_is_transfer_is_visible_in_the_ledger_but_excluded_from_calculations(mon
 
 
 def test_find_recurring_charges_merges_inconsistent_merchant_casing(monkeypatch):
-    """Confirmed live against a real export: "example health fund" and "EXAMPLE HEALTH FUND
-    AUSTRALIA" are the same real-world merchant (inconsistent casing from
-    LLM extraction across different transactions) but were counted as
-    two separate recurring charges under exact-string grouping - one
-    clear pattern split into two confusing ones."""
+    """Confirmed live against a real export: the same real-world merchant
+    showed up with inconsistent casing from LLM extraction across
+    different transactions but was counted as two separate recurring
+    charges under exact-string grouping - one clear pattern split into
+    two confusing ones."""
     monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
 
     # A unique suffix, not a fixed real-looking name - this household's
     # real_expenses may already contain real transactions for a genuine
-    # merchant like "example health fund", which would otherwise collide with
+    # merchant with a similar name, which would otherwise collide with
     # this test's own count.
     base_name = f"CasingTest {uuid.uuid4().hex[:8]}"
     ids = []

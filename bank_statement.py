@@ -32,12 +32,12 @@ CREDIT_COLUMNS = {"credit", "credit amount", "deposit"}
 ACCOUNT_COLUMNS = {"bank account", "account", "account number", "account name", "card"}
 
 # Moving money between a household's own accounts (e.g. "WITHDRAWAL ONLINE
-# 100201 TFR Fixed Optio", "WITHDRAWAL MOBILE 100203 TFR Term Deposit") is
-# not spending - confirmed live: three such rows in a real export totalled
-# $12,000 and inflated one month's "spend" ~40x over a normal month before
-# this was caught. "TFR" (the bank's own abbreviation for "transfer") as a
-# whole word is the signal; TRANSFER is also matched for exports that spell
-# it out.
+# 100201 TFR Savings Account", "WITHDRAWAL MOBILE 100202 TFR Term Deposit")
+# is not spending - confirmed live against a real export: a handful of
+# such rows totalled far more than a normal month's spending and inflated
+# the reported total dramatically before this was caught. "TFR" (the
+# bank's own abbreviation for "transfer") as a whole word is the signal;
+# TRANSFER is also matched for exports that spell it out.
 TRANSFER_PATTERN = re.compile(r"\b(tfr|transfer)\b", re.IGNORECASE)
 
 

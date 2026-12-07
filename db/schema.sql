@@ -208,9 +208,10 @@ ALTER TABLE real_expenses ADD COLUMN IF NOT EXISTS account VARCHAR(100);
 -- ---------------------------------------------------------------------
 -- is_transfer: moving money between this household's own accounts (a
 -- savings account, a term deposit, ...) - not real spending. Confirmed
--- live: three such rows in one real export totalled $12,000 and
--- inflated one month's reported spend ~40x before this was caught (see
--- bank_statement.py's TRANSFER_PATTERN). Stored, not discarded - still
+-- live: a handful of such rows in one real export totalled far more than
+-- a normal month's spending and inflated the reported total dramatically
+-- before this was caught (see bank_statement.py's TRANSFER_PATTERN).
+-- Stored, not discarded - still
 -- visible in the raw transaction list - but excluded from every
 -- aggregate (query_expenses' grouped/aggregate mode,
 -- get_budget_comparison, find_anomalies, find_recurring_charges).

@@ -1013,10 +1013,11 @@ same stage folder) can tell them apart without the merchant name alone
 having to imply it.
 
 **Internal transfers are flagged, not counted as spending.** Confirmed
-live against a real export: three rows moving money to a term deposit
-and two other own accounts ("WITHDRAWAL ONLINE 100201 TFR Savings Account"
-and similar) totalled $12,000 and inflated one month's reported spend
-~40x before this was caught. `bank_statement.py`'s `TRANSFER_PATTERN`
+live against a real export: a handful of rows moving money to a term
+deposit and other own accounts (narratives like "WITHDRAWAL ONLINE ...
+TFR Savings Account") totalled far more than a normal month's spending
+and inflated the reported total dramatically before this was caught.
+`bank_statement.py`'s `TRANSFER_PATTERN`
 (`TFR`/`transfer` as a whole word - the bank's own abbreviation) sets
 `is_transfer` on the parsed transaction; `write_expense_record` stores it
 without an LLM call (a transfer's narrative makes a poor, inconsistent
@@ -1038,27 +1039,28 @@ actual *descriptions* (not just codes), and a RAG retrieval
 (`_find_similar_examples`) surfaces up to 3 of this household's own
 already-categorized transactions whose text is closest (pgvector cosine
 distance) to the new one - concrete local precedent instead of guessing
-from a bare list. Confirmed live: "a variety store" (a variety store)
-went from `dining` to `household` once a previously-categorized general
-store (`Bunnings` → `household`) was available as a retrieved example.
+from a bare list. Confirmed live: a real variety-store chain went from
+`dining` to `household` once a previously-categorized general store
+(`Bunnings` → `household`) was available as a retrieved example.
 
 The same retrieved examples also ground the **merchant name**, not just
 the category - confirmed live against a real export: the same utility
-biller billed through BPAY came back as `Origin Energy`, `origin energy`, `ORIGIN`,
-`Origin Energy electricity`, and `origin` across different months (a different
-payment reference each time gave the model nothing to recognize it by),
-which meant `find_recurring_charges`' exact-merchant-match grouping never
-saw them as the same business at all - 9 real gas/electricity bills,
+biller billed through BPAY came back under several different casings and
+spellings across different months (a different payment reference each
+time gave the model nothing to recognize it by), which meant
+`find_recurring_charges`' exact-merchant-match grouping never saw them as
+the same business at all - a handful of real gas/electricity bills,
 invisible as "recurring". The retrieved examples now show the *merchant*
 each past transaction was given, not just its category, with an explicit
 instruction to reuse an exact match once the model recognizes the same
-underlying business - confirmed live: three different raw BPAY lines for
-the same biller all converged on `Origin Energy`. Separately, the dashboard's
-`find_recurring_charges` call also widens `amount_tolerance_pct` to 100
-(the function's own default is 10) - confirmed live against a real
-export, one biller's gas/electricity bills ranged from $95.00 to
-$450.00 across a year (seasonal usage), so even a 50% tolerance still
-split one biller into two "different" recurring groups. The tradeoff:
+underlying business - confirmed live: several different raw BPAY lines
+for the same biller all converged on one consistent merchant name.
+Separately, the dashboard's `find_recurring_charges` call also widens
+`amount_tolerance_pct` to 100 (the function's own default is 10) -
+confirmed live against a real export, one biller's gas/electricity bills
+varied substantially across a year (seasonal usage), so even a 50%
+tolerance still split one biller into two "different" recurring groups.
+The tradeoff:
 a couple of noisier matches elsewhere (generic payment-reference
 "merchants" like "CC PAYMENT" clustering by coincidence at this wider
 tolerance) - acceptable for this view.
