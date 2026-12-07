@@ -78,6 +78,15 @@ two files.
 
 ## Agents and LLM
 
+**Three LLM usage patterns, not one** - each solving a different problem,
+each pinned to the file where the actual call happens:
+
+| Pattern | Where |
+|---|---|
+| **Agentic tool-calling** | `agent.py:810-839` (loop), `run_agent_traced` defined at `agent.py:763` |
+| **RAG** | `agent.py:250` (`search_expenses`), `ingest.py:169` (`_find_similar_examples`) |
+| **LLM-as-judge** | `tests/judge.py:73` (`assert_criteria`), `evals/judge.py:160` (`judge_response`) |
+
 "Ask AI" is a real agent, not one prompt-and-answer call: `run_agent_traced`
 (`agent.py`) runs a tool-calling loop - the LLM gets the question plus every
 tool's schema, decides which tool(s) to call and with what arguments, reads
