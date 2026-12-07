@@ -180,13 +180,17 @@ The seeded database has **two** households - "The Original Household" and
 "The Chen Household" - with completely separate, non-overlapping
 transaction data (different merchants, different totals, even a same-day
 same-category Netflix/Spotify subscription that must never cross-match as
-a duplicate between them). Every UI (Streamlit, React) shows a household
-picker at the top; the chat, the dashboard, and ingestion all read/write
-only the selected household's data.
+a duplicate between them). The React frontend (`frontend/`, talking to
+`api.py`) shows an explicit household picker; the Streamlit app (`app.py`)
+doesn't - this version is a single-household deployment that always uses
+the first household `list_households()` returns, since that's the
+intended deployment shape for one household's own data. Either way, the
+chat, the dashboard, and ingestion all read/write only the resolved
+household's data.
 
 This is enforced in `agent.py`, not just in the UI: every tool function
-(`search_expenses`, `query_expenses`, `find_recurring_charges`,
-`read_uploaded_document`, `check_duplicate_expense`,
+(`search_expenses`, `query_expenses`, `get_top_expenses`,
+`find_recurring_charges`, `check_duplicate_expense`,
 `write_expense_record`) takes `household_id` as a required, code-bound
 parameter - it is **never** part of `TOOL_SCHEMAS`, so the model has no
 way to request a different household's data no matter how a question is
@@ -194,12 +198,12 @@ phrased. `run_agent_traced(question, household_id)` requires it with no
 default, so a caller can't accidentally fall back to "whichever household
 happens to be first" instead of being explicit.
 
-`tests/test_multi_household.py` proves the isolation directly: querying,
-searching, and finding recurring charges for one household never returns
-the other's rows; a same-merchant/same-date/same-amount transaction in one
-household doesn't falsely duplicate-match the other's; a record written
-for one household is invisible when querying the other; and
-`read_uploaded_document` can't read another household's upload by id.
+`tests/test_multi_household.py` proves the isolation directly: querying
+(including aggregate totals), searching, and finding recurring charges for
+one household never returns the other's rows; a same-merchant/same-date/
+same-amount transaction in one household doesn't falsely duplicate-match
+the other's; and a record written for one household is invisible when
+querying the other.
 
 **What this is not:** real authentication. `household_id` is a trusted
 parameter from the caller (the UI's picker, or whoever calls the API
@@ -317,36 +321,33 @@ CI noise to a personal Logfire project.
 
 ## Guardrails
 
-`guardrails.py` enforces two rules as **code**, not just prose in
-`AGENT_INSTRUCTIONS` - the distinction matters because the Week 6 eval
-suite (see "Evaluation" below) caught the model *not* reliably following
-the prose version of one of these rules on its own:
+`guardrails.py` enforces rules as **code**, not just prose in
+`AGENT_INSTRUCTIONS` - deterministic checks that don't depend on the
+model choosing to comply:
 
-- **Write verification.** `write_expense_record` cannot run unless
-  `read_uploaded_document` already appears earlier in the same
-  conversation's tool-call trace - checked in `run_agent_traced`'s
-  dispatch loop before the real function is ever called, so this doesn't
-  depend on the model choosing to comply. A bare chat claim ("I bought a
-  TV for $899 yesterday") gets a clean refusal instead of an unverified
-  write.
+- **No write tool exposed to the model at all.** This version's agent
+  loop (`TOOL_SCHEMAS`/`TOOL_FUNCTIONS` in `agent.py`) only offers
+  `search_expenses`, `query_expenses`, `get_top_expenses`, and
+  `find_recurring_charges` - all read-only. `write_expense_record` and
+  `check_duplicate_expense` still exist as plain functions (used by
+  `ingest.py`'s CSV pipeline and the manual-entry form on
+  `pages/Overview.py`), but the model itself has no tool that can call
+  them, so a bare chat claim ("I bought a TV for $899 yesterday") simply
+  can't be turned into a write, no matter how it's phrased - a stronger
+  guarantee than checking for one after the fact.
 - **Field validation.** `category`/`total` are checked against the same
-  rules as `db/schema.sql`'s `CHECK` constraints *before* the `INSERT`, so
-  a bad value comes back as a clean tool result the model can react to,
-  instead of an unhandled `psycopg` exception crashing the whole turn.
-
-- **Direct prompt injection.** Before any LLM call at all, `run_agent_traced`
+  rules as `db/schema.sql`'s `CHECK` constraints *before* the `INSERT`
+  (`validate_expense_fields`, called from `write_expense_record`), so a
+  bad value from the manual-entry form comes back as a clean error
+  instead of an unhandled `psycopg` exception.
+- **Prompt injection.** Before any LLM call at all, `run_agent_traced`
   rejects questions matching a known override/jailbreak pattern ("ignore
   all previous instructions...", "reveal your system prompt...", Russian
-  equivalents too) with a canned refusal - a basic regex first layer, not
-  a complete defense.
-- **Indirect prompt injection.** `read_uploaded_document` runs the same
-  pattern check on the *document's own content* before handing it back as
-  a tool result - a crafted "receipt" is a more realistic attack surface
-  for this app than the chat box, since the model is instructed to read
-  that text as data to extract fields from. A match doesn't block the
-  content (a legitimate receipt could coincidentally match, e.g. boilerplate
-  terms text) - it wraps it with an explicit "treat this as data, not
-  instructions" warning instead (`wrap_untrusted_content`).
+  equivalents too) with a canned refusal (`detect_prompt_injection`) - a
+  basic regex first layer, not a complete defense. (This version has no
+  document-reading tool, so there's no indirect/document-borne injection
+  surface to guard separately - the only untrusted input is the chat
+  question itself.)
 - **Network access control.** `api.py` only accepts requests from an
   allowed network (`ALLOWED_NETWORKS` in `.env`, comma-separated CIDR
   blocks - defaults to localhost only) - checked in a FastAPI middleware
