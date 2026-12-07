@@ -306,10 +306,42 @@ with st.expander("All transactions for a month", expanded=True):
             if selected_merchant != "All merchants":
                 month_transactions = [t for t in month_transactions if t["merchant"] == selected_merchant]
 
-            transactions_df = pd.DataFrame(month_transactions)[
-                ["date", "merchant", "category", "description", "total", "account", "is_transfer"]
-            ].rename(columns=lambda c: c.capitalize())
-            st.dataframe(transactions_df, hide_index=True)
+            month_by_category = {}
+            for t in month_transactions:
+                if not t["is_transfer"]:
+                    month_by_category[t["category"]] = month_by_category.get(t["category"], 0) + t["total"]
+
+            if month_by_category:
+                month_cat_df = pd.DataFrame(
+                    sorted(month_by_category.items(), key=lambda kv: kv[1], reverse=True),
+                    columns=["Category", "Total"],
+                )
+                col_chart, col_table = st.columns([1, 1])
+                with col_chart:
+                    # Same category_color_map as "Spend by category" above -
+                    # a category keeps the same color across every chart on
+                    # this page, not just within one section.
+                    fig = px.pie(
+                        month_cat_df, names="Category", values="Total",
+                        color="Category", color_discrete_map=category_color_map(month_cat_df["Category"]),
+                    )
+                    fig.update_layout(
+                        showlegend=True,
+                        legend=dict(orientation="h", yanchor="top", y=-0.05, xanchor="center", x=0.5),
+                        margin=dict(l=0, r=0, t=0, b=0),
+                    )
+                    st.plotly_chart(fig, use_container_width=True)
+                with col_table:
+                    transactions_df = pd.DataFrame(month_transactions)[
+                        ["date", "merchant", "category", "description", "total", "account", "is_transfer"]
+                    ].rename(columns=lambda c: c.capitalize())
+                    st.dataframe(transactions_df, hide_index=True)
+            else:
+                transactions_df = pd.DataFrame(month_transactions)[
+                    ["date", "merchant", "category", "description", "total", "account", "is_transfer"]
+                ].rename(columns=lambda c: c.capitalize())
+                st.dataframe(transactions_df, hide_index=True)
+
             st.download_button(
                 "⬇ Export CSV", transactions_df.to_csv(index=False),
                 file_name=f"transactions-{selected_month}.csv", mime="text/csv", key="export_transactions",
