@@ -19,7 +19,6 @@ from agent import list_households
 from db.clear_database import TABLES, clear_database
 from ingest import list_staged_files, run_ingestion
 
-st.set_page_config(page_title="Ingestion Monitor", page_icon="📥")
 st.title("📥 Ingestion Monitor")
 st.caption(
     "Audit trail for files dropped into data/stage/ - arrival, processing time, "

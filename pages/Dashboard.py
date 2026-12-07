@@ -46,7 +46,6 @@ def category_color_map(categories):
     return dict(zip(ordered, CATEGORY_HUES))
 
 
-st.set_page_config(page_title="Expense Dashboard", page_icon="📊")
 st.title("📊 Spending Dashboard")
 
 # Same session_state keys as app.py's pickers, so a choice made on either
