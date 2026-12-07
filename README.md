@@ -768,11 +768,30 @@ each past transaction was given, not just its category, with an explicit
 instruction to reuse an exact match once the model recognizes the same
 underlying business - confirmed live: three different raw BPAY lines for
 the same biller all converged on `Origin Energy`. Separately, the dashboard's
-`find_recurring_charges` call also widens `amount_tolerance_pct` to 50
-(the function's own default is 10) - a utility bill genuinely varies
-with usage month to month, unlike a fixed-price subscription, so the
-tight default hid real recurring bills as not "similar enough" in
-amount.
+`find_recurring_charges` call also widens `amount_tolerance_pct` to 100
+(the function's own default is 10) - confirmed live against a real
+export, one biller's gas/electricity bills ranged from $95.00 to
+$450.00 across a year (seasonal usage), so even a 50% tolerance still
+split one biller into two "different" recurring groups. The tradeoff:
+a couple of noisier matches elsewhere (generic payment-reference
+"merchants" like "CC PAYMENT" clustering by coincidence at this wider
+tolerance) - acceptable for this view.
+
+**Subscriptions get their own section**, separate from the general
+"Recurring charges" list - the dashboard's `Subscriptions` expander pulls
+every transaction categorized `subscriptions` *or* `digital_services`
+(a subscription billed through a processor that hides the service name,
+e.g. a bundled PayPal payment, often gets the model's own invented
+`digital_services` instead of `subscriptions` - see "Categories are
+discovered, not enumerated" above).
+
+**Every chart/table states the period it covers** - a caption above each
+section (`Period: 2025-12 to 2026-12`, or the one selected month for
+sections with their own month picker) rather than leaving a reader to
+guess whether a number is "this month" or "all time". The category pie
+chart's legend is pinned to always render (horizontal, below the chart)
+rather than relying on Plotly's default placement, which got clipped in
+the half-width column it shares with the category table.
 
 `db/staging.sql` (applied above, alongside `db/schema.sql`) adds:
 

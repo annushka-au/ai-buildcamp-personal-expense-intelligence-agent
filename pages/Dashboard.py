@@ -40,7 +40,16 @@ if is_real_data:
 else:
     st.info("🟢 **DEMO DATA** - the seeded synthetic dataset, for testing/presentation.")
 
+# Computed once, up front, so every section below that aggregates across
+# this household's whole history (not just one selected month) can say
+# exactly what period that covers - every chart/table needs this, not
+# just the ones with their own month picker.
+by_month = query_expenses(household_id, group_by="month", aggregate="sum", is_real_data=is_real_data)
+all_months = sorted(m["group"] for m in by_month)
+period_label = f"Period: {all_months[0]} to {all_months[-1]}" if all_months else "No data yet"
+
 with st.expander("Spend by category", expanded=True):
+    st.caption(period_label)
     by_category = query_expenses(household_id, group_by="category", aggregate="sum", is_real_data=is_real_data)
     if by_category:
         cat_df = pd.DataFrame(by_category).rename(columns={"group": "Category", "value": "Total"})
@@ -50,7 +59,15 @@ with st.expander("Spend by category", expanded=True):
         col_chart, col_table = st.columns([1, 1])
         with col_chart:
             fig = px.pie(cat_df, names="Category", values="Total")
-            fig.update_layout(margin=dict(l=0, r=0, t=0, b=0))
+            # A legend must always be visible next to the pie, not just
+            # implied by slice color - placed below the pie (horizontal)
+            # so it doesn't get clipped in this half-width column the way
+            # Plotly's default right-side legend would.
+            fig.update_layout(
+                showlegend=True,
+                legend=dict(orientation="h", yanchor="top", y=-0.05, xanchor="center", x=0.5),
+                margin=dict(l=0, r=0, t=0, b=0),
+            )
             st.plotly_chart(fig, use_container_width=True)
         with col_table:
             st.dataframe(
@@ -80,8 +97,39 @@ with st.expander("Spend by category", expanded=True):
     else:
         st.info("No expense records yet.")
 
+with st.expander("Subscriptions", expanded=True):
+    st.caption(f"{period_label} - digital subscriptions (streaming, software, AI tools, etc.)")
+    # Two categories, not one - "subscriptions" is one of the 7 starting
+    # categories, but a subscription billed through a processor that
+    # doesn't surface the service name (e.g. "PAYMENT BY AUTHORITY TO CC
+    # PAYMENT...") often gets the model's own invented "digital_services"
+    # instead (see "Categories are discovered, not enumerated" in
+    # README.md) - both belong in this section.
+    subscription_rows = []
+    for cat in ("subscriptions", "digital_services"):
+        subscription_rows += query_expenses(household_id, filters={"category": cat}, is_real_data=is_real_data)
+    subscription_rows.sort(key=lambda r: r["date"])
+
+    if subscription_rows:
+        sub_total = sum(r["total"] for r in subscription_rows if not r["is_transfer"])
+        st.caption(f"{len(subscription_rows)} transaction(s), ${sub_total:,.2f} total")
+        sub_df = pd.DataFrame(subscription_rows)[
+            ["date", "merchant", "category", "description", "total", "account"]
+        ].rename(columns=lambda c: c.capitalize())
+        st.dataframe(sub_df, hide_index=True)
+        st.download_button(
+            "⬇ Export CSV", sub_df.to_csv(index=False), file_name="subscriptions.csv",
+            mime="text/csv", key="export_subscriptions",
+        )
+    else:
+        st.info(
+            "No subscription charges detected yet - a subscription billed through a "
+            "processor that hides the service name (e.g. a bundled PayPal payment) "
+            "may not be identifiable as a specific subscription from the bank line alone."
+        )
+
 with st.expander("Spend by month", expanded=True):
-    by_month = query_expenses(household_id, group_by="month", aggregate="sum", is_real_data=is_real_data)
+    st.caption(period_label)
     if by_month:
         df = pd.DataFrame(by_month).set_index("group")
         st.line_chart(df["value"])
@@ -111,7 +159,7 @@ with st.expander("All transactions for a month", expanded=True):
         )
         month_total = sum(t["total"] for t in month_transactions if not t["is_transfer"])
         transfer_total = sum(t["total"] for t in month_transactions if t["is_transfer"])
-        caption = f"{len(month_transactions)} transaction(s), ${month_total:,.2f} total"
+        caption = f"Period: {selected_month} - {len(month_transactions)} transaction(s), ${month_total:,.2f} total"
         if transfer_total:
             caption += f" (+ ${transfer_total:,.2f} in internal transfers, excluded)"
         st.caption(caption)
@@ -132,6 +180,7 @@ with st.expander("All transactions for a month", expanded=True):
 with st.expander(
     f"Budget vs. actual ({budget['month']})" if budget["month"] else "Budget vs. actual", expanded=True,
 ):
+    st.caption(f"Period: {budget['month']}" if budget["month"] else "No data yet")
     if budget["categories"]:
         table = pd.DataFrame([
             {
@@ -160,6 +209,7 @@ with st.expander(
         st.info("No budgets set for this household yet.")
 
 with st.expander("Anomalies", expanded=True):
+    st.caption(f"{period_label} (scans this household's whole history, not just one month)")
     anomalies = find_anomalies(household_id, is_real_data=is_real_data)
     if anomalies:
         st.warning(
@@ -187,11 +237,16 @@ with st.expander("Anomalies", expanded=True):
         st.info("No anomalies detected - every transaction is in line with this household's own typical spending per category.")
 
 with st.expander("Recurring charges", expanded=True):
-    # A wider tolerance than the function's own default (10%) - utility
-    # bills (gas/water/electricity) genuinely vary month to month with
-    # usage, unlike a fixed-price subscription, so the default was too
-    # tight to recognize them as recurring at all.
-    recurring = find_recurring_charges(household_id, is_real_data=is_real_data, amount_tolerance_pct=50)
+    st.caption(f"{period_label} (scans this household's whole history, not just one month)")
+    # Much wider than the function's own default (10%) - confirmed live
+    # against a real export: gas/electricity bills from the same biller
+    # ranged from $95.00 to $450.00 across a year (seasonal usage), so
+    # even 50% still split one biller into two "different" groups. 100%
+    # correctly merges all of a real household's utility bills under one
+    # merchant - the tradeoff is a couple of noisier matches elsewhere
+    # (generic payment-reference "merchants" like "CC PAYMENT" clustering
+    # by coincidence), which is an acceptable cost for this view.
+    recurring = find_recurring_charges(household_id, is_real_data=is_real_data, amount_tolerance_pct=100)
     if recurring:
         by_category_totals = {}
         for r in recurring:
