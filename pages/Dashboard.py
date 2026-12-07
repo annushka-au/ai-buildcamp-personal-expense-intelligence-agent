@@ -352,7 +352,7 @@ with st.expander("All transactions for a month", expanded=True):
         st.info("No expense records yet.")
 
 with st.expander(
-    f"Budget vs. actual ({budget['month']})" if budget["month"] else "Budget vs. actual", expanded=True,
+    f"Budget vs. actual ({budget['month']})" if budget["month"] else "Budget vs. actual", expanded=False,
 ):
     st.caption(f"Period: {budget['month']}" if budget["month"] else "No data yet")
     if budget["categories"]:
@@ -382,7 +382,7 @@ with st.expander(
     else:
         st.info("No budgets set for this household yet.")
 
-with st.expander("Anomalies", expanded=True):
+with st.expander("Anomalies", expanded=False):
     st.caption(f"{period_label} (scans this household's whole history, not just one month)")
     anomalies = find_anomalies(household_id, is_real_data=is_real_data)
     if anomalies:
