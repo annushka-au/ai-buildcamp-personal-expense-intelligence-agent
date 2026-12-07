@@ -56,7 +56,18 @@ else:
     openai_client = OpenAI()
     DEFAULT_MODEL = "gpt-4o-mini"
 
+# Independent of LLM_PROVIDER above - is_real_data=True must always
+# reason locally (never a paid LLM), the same guarantee ingest.py already
+# gives merchant/category inference and embeddings. Without this, a real
+# household's merchant names/categories/totals (returned by
+# search_expenses/query_expenses as tool results) would still get sent to
+# whichever cloud model LLM_PROVIDER points at, just to generate the
+# final answer - the embedding being local wouldn't be enough.
+LOCAL_CHAT_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b")
+local_chat_client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+
 logfire.instrument_openai(openai_client)
+logfire.instrument_openai(local_chat_client)
 
 # Pricing in USD per 1 million tokens, for per-session cost tracking.
 # Local models aren't in this table, so cost_usd() correctly reports $0
@@ -721,6 +732,13 @@ def run_agent_traced(question, household_id, is_real_data=False, max_iterations=
             [],
         )
 
+    # is_real_data always wins over both `model` and LLM_PROVIDER - a real
+    # household's data must never reach a paid LLM even to generate the
+    # final answer, so this isn't something a caller's model= argument
+    # can override.
+    active_client = local_chat_client if is_real_data else openai_client
+    active_model = LOCAL_CHAT_MODEL if is_real_data else model
+
     messages = [
         {"role": "system", "content": AGENT_INSTRUCTIONS},
         {"role": "user", "content": question},
@@ -733,8 +751,8 @@ def run_agent_traced(question, household_id, is_real_data=False, max_iterations=
         "agent_session", question=question, household_id=household_id, is_real_data=is_real_data,
     ):
         for _ in range(max_iterations):
-            response = openai_client.responses.create(
-                model=model,
+            response = active_client.responses.create(
+                model=active_model,
                 input=messages,
                 tools=TOOL_SCHEMAS,
             )
@@ -745,16 +763,16 @@ def run_agent_traced(question, household_id, is_real_data=False, max_iterations=
             function_calls = [item for item in response.output if item.type == "function_call"]
 
             if not function_calls:
-                cost = cost_usd(model, total_input_tokens, total_output_tokens)
+                cost = cost_usd(active_model, total_input_tokens, total_output_tokens)
                 logfire.info(
                     "session_cost",
-                    model=model,
+                    model=active_model,
                     input_tokens=total_input_tokens,
                     output_tokens=total_output_tokens,
                     cost_usd=cost,
                 )
                 print(
-                    f"\n[session cost] model={model} "
+                    f"\n[session cost] model={active_model} "
                     f"input_tokens={total_input_tokens} output_tokens={total_output_tokens} "
                     f"cost=${cost:.6f}"
                 )

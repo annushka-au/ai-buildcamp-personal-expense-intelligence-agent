@@ -10,6 +10,7 @@ equivalent test.
 """
 
 import uuid
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -20,11 +21,52 @@ from agent import (
     find_recurring_charges,
     get_budget_comparison,
     query_expenses,
+    run_agent_traced,
     search_expenses,
     write_expense_record,
 )
 
 HOUSEHOLD = "household-1"
+
+
+def _mock_llm_client(answer_text):
+    """A fake OpenAI client whose .responses.create() returns immediately
+    with a final answer and no function calls - just enough for
+    run_agent_traced's loop to exit on the first iteration without a real
+    network call, so this test can prove *which* client got called
+    without depending on a real LLM (cloud or local) actually running."""
+    client = MagicMock()
+    response = MagicMock()
+    response.usage.input_tokens = 1
+    response.usage.output_tokens = 1
+    response.output = []
+    response.output_text = answer_text
+    client.responses.create.return_value = response
+    return client
+
+
+def test_is_real_data_routes_chat_reasoning_to_local_client_never_cloud(monkeypatch):
+    """The chat/reasoning step (not just embeddings) must stay local for
+    is_real_data=True, regardless of LLM_PROVIDER - this is what actually
+    generates the final answer from search_expenses/query_expenses'
+    results, which can contain a real household's real merchant
+    names/amounts."""
+    mock_local = _mock_llm_client("local answer")
+    mock_cloud = _mock_llm_client("cloud answer")
+    monkeypatch.setattr(agent, "local_chat_client", mock_local)
+    monkeypatch.setattr(agent, "openai_client", mock_cloud)
+
+    real_answer, _ = run_agent_traced("any question", HOUSEHOLD, is_real_data=True)
+
+    assert real_answer == "local answer"
+    mock_local.responses.create.assert_called_once()
+    mock_cloud.responses.create.assert_not_called()
+
+    demo_answer, _ = run_agent_traced("any question", HOUSEHOLD, is_real_data=False)
+
+    assert demo_answer == "cloud answer"
+    mock_cloud.responses.create.assert_called_once()
+    mock_local.responses.create.assert_called_once()  # still just the one call from above
 
 
 def _write_real_rows(merchant, amounts):
