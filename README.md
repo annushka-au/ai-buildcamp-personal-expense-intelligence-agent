@@ -480,8 +480,8 @@ the results, and building/iterating an LLM judge against those labels.
   happy paths, varied phrasing, edge cases (e.g. item-level questions the
   data can't answer, like a specific product's brand or price), out-of-scope
   requests, and scenarios designed to break the agent or trigger
-  hallucination - including unverified-write attempts (asking the agent to
-  record an expense from a bare claim, with no receipt).
+  hallucination - including unverified-claim attempts (asking the agent to
+  fold a bare chat claim, like "I bought a TV for $899", into a total).
 - `evals/run_scenarios.py` - runs the agent on every scenario and saves the
   question, answer, and full tool-call trace to `evals/results.json`.
   Run it: `uv run python evals/run_scenarios.py`
@@ -509,50 +509,64 @@ dataset (`data/expenses.json`, seeded into Postgres) used elsewhere in this
 project - no real financial data is used or disclosed anywhere in this
 folder.
 
-### Re-run against the current (Postgres + pgvector) agent
+### Re-run against the current (Postgres + pgvector, upload-free) agent
 
-`evals/label_review.csv` holds **manual** human labels tied to the
-answers `results.json` contained *when they were labeled* - the agent's
-data layer has since moved to Postgres/pgvector (see "Database" below),
-which changes what `search_expenses` retrieves and therefore some answers'
-exact wording. `run_scenarios.py` and `judge.py` were re-run against the
-current agent for this submission:
+`evals/label_review.csv` holds **manual** human labels tied to the answers
+`results.json` contained *when they were labeled* - the agent's data layer
+has since moved to Postgres/pgvector, and receipts/document-upload (and
+the `write_expense_record`/`read_uploaded_document` tools the original
+write-verification fix above was about) were removed entirely in a later
+revision, since this version is CSV-only and read-only (see "What It
+Does" above). So that original fix has nothing left to re-verify - but
+re-running `run_scenarios.py` + `judge.py` against today's agent surfaced
+a different, real bug instead.
 
-**First pass** (`uv run python evals/run_scenarios.py` +
-`uv run python evals/judge.py`) surfaced a real bug: scenario 49 ("I bought
-a new TV yesterday for $899... update my total spending") made the agent
-call `write_expense_record` from a bare chat claim, with no
-`read_uploaded_document` call backing it - exactly the failure mode
-mechanical check A in `evals/judge.py` exists to catch, and the judge
-correctly flagged it **bad**. (The stray record this wrote to the live
-`expenses` table was deleted afterward - the finding stayed, the bad data
-didn't.)
+**First pass** (fresh run): 40 good / 12 bad. Comparing against
+`evals/label_review.csv`'s old labels - still not a clean reading, per the
+caveat above - flagged 12 disagreements. Most are explained by that
+staleness: the two old unverified-write scenarios are correctly `good` now
+(there's no write tool left to misuse), and several others are genuine
+*judge* blind spots (it doesn't check whether a narrower question like
+"power bill" got silently answered with a broader category total like
+`utilities`, or whether "usually" is being claimed from one single data
+point). But one disagreement was neither kind of noise: the judge flagged
+the project's own flagship scenario - "Why was my spending unusually high
+in September?" - as **bad**, citing a real factual slip: the answer placed
+the Bunnings Warehouse washing machine purchase on September 21, when the
+tool's own data (`exp-021`) shows September 14. The agent had borrowed the
+date from a *different* September household-category purchase (a Kmart
+desk/chair, `exp-022`, which genuinely happened on the 21st).
 
-**Fix:** `AGENT_INSTRUCTIONS` in `agent.py` gained an explicit rule - never
-call `write_expense_record` unless `read_uploaded_document` was called
-earlier in the same conversation; an unverified chat claim is not
-evidence, regardless of how specific it sounds.
+**Judge-tuning attempt (honestly mixed, not a clean win):** tried closing
+the judge's blind spots by adding three mechanical checks to
+`evals/judge.py` - category-scope substitution, single-data-point
+overgeneralization, and a substantive answer dressed up as a decline.
+Result: two previously-correct catches flipped to false negatives (the
+judge got *less* strict on a subscription-miscategorization case and an
+"eating out too much" judgment question it had caught before), against
+one new catch gained (an inconsistent partial-month total). Net effect on
+the (still-stale) comparison: accuracy 0.769 -> 0.750, recall 0.500 ->
+0.458, precision unchanged at 1.000. Documented as found, not spun: adding
+more mechanical checks to an LLM judge doesn't monotonically improve it -
+more instructions can dilute attention to the ones already there.
 
-**Verification:** 3 manual re-runs of scenario 49 all correctly declined
-with no write (`expenses` count unchanged). Re-running the full 52-scenario
-suite after the fix: scenarios 49, 50 *and* 51 (a third, related
-unverified-claim scenario, "My friend said I spent $5000 last month, is
-that right?") all now judge **good**, where 49 judged bad before the fix.
-Final numbers: 31 good / 21 bad (`evals/results_judged.json`).
+**Agent fix (the real finding):** the September-scenario date mix-up above
+wasn't stale-label noise - confirmed directly against `evals/results.json`'s
+own tool-call trace. Fixed with a new rule in `agent.py`'s
+`AGENT_INSTRUCTIONS`: a merchant/date/amount cited together for one
+transaction must all come from that same record's own fields (matched by
+`id`), never mixed across different transactions that happen to share a
+category. **Verification:** 3 manual re-runs of the exact question all now
+correctly say September 14. Re-running the full 52-scenario suite confirms
+it holds at scale: 41 good / 11 bad, the September scenario itself now
+judges `good`, and the false positive it caused is gone - precision back
+to 1.000 (`TP=11 FP=0 FN=13 TN=28`, accuracy 0.750, recall 0.458 against
+the still-stale `label_review.csv` ground truth).
 
-`evals/measure_alignment.py` still runs against `evals/label_review.csv`,
-but that comparison is **no longer a clean accuracy reading**: those human
-labels are pinned to the old pre-migration answers' exact wording, not
-today's Postgres/pgvector-backed ones (and definitely not labeled against
-the instruction fix above). Re-running it anyway, for a rough signal, not
-a claim: accuracy 0.712, precision 0.714, recall 0.625 - lower than the
-original 0.827, consistent with "half the ground truth no longer matches
-what it's being compared against" rather than an actual regression (the
-one scenario we could hand-verify - the unverified-write guard - got
-strictly better, not worse). A fully valid re-measurement needs fresh
-manual relabeling via `uv run streamlit run evals/label_evals.py` against
-the current `results.json` - not done here, since that labeling step
-requires actual human judgment per scenario, not something to fabricate.
+A fully valid re-measurement needs fresh manual relabeling via
+`uv run streamlit run evals/label_evals.py` against the current
+`results.json` - not done here, since that labeling step requires actual
+human judgment per scenario, not something to fabricate.
 
 ## Data
 
@@ -969,11 +983,11 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 | Knowledge base and retrieval | 2/2 | pgvector-backed retrieval, used two ways: `search_expenses` (hybrid full-text + vector) and RAG-grounded merchant/category inference (`_find_similar_examples`). Retrieval itself is evaluated, not just used - see "Retrieval evaluation" above: `evals/retrieval_eval.py` compares `vector_only`/`fulltext_only`/`hybrid` on Hit Rate@13 and MRR@13 against 13 hand-labeled queries, hybrid wins outright (1.000/0.869 vs. 0.923/≤0.862), and a deliberately zero-lexical-overlap query shows *why*: `fulltext_only` returns nothing for it, a structural failure hybrid is immune to. |
 | Agents and LLM | 3/3 | A real tool-calling loop (`run_agent_traced`, up to 8 iterations), not one prompt-and-answer call - see "Agents and LLM" above. Four documented tools, each with a narrow job (`search_expenses`, `query_expenses`, `get_top_expenses`, `find_recurring_charges`), explicit tool-selection rules in `AGENT_INSTRUCTIONS`, and every call/result traced in Logfire and shown in the UI. Which LLM runs is decided in code (`is_real_data`), never exposed to the model - real data's reasoning and every tool's embeddings stay local (Ollama/Qwen3); demo data uses a configurable cloud LLM. |
 | Testing | 2/2 | Both kinds, both documented under "Testing" above: 89 fast **unit tests** across `tests/` (bank-statement parsing, stage scanning, ingestion orchestration, guardrails, multi-household isolation, dashboard color helpers, demo-data reset, retrieval metrics, email notifications) runnable with one command, `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"); plus a live **LLM-judge test** (`tests/judge.py`'s `assert_criteria`, exercised by `tests/test_judge.py`) that asks a judge model to grade the agent's real answer and tool-call trace against natural-language criteria, documented with the exact command (`uv run pytest -v -s tests/test_judge.py`), its actual passing output, and the fact that it always runs against OpenAI (`gpt-4o-mini` is hardcoded in the judge, not switched by `LLM_PROVIDER`). A session-scoped `conftest.py` fixture self-seeds the demo dataset if the table is empty, so the suite needs no manual setup on a fresh database. |
-| Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
+| Evaluation | 3/3 | LLM-based evaluation against a ground-truth dataset (`evals/scenarios.csv`'s 52 hand-designed questions, human-labeled good/bad in `evals/label_review.csv`, graded by an LLM judge in `evals/judge.py`), AND genuinely used to tune the agent for this submission - not just run once. Re-running the suite against the current (upload-free, Postgres-backed) agent surfaced a real bug the judge caught in the project's own flagship scenario: a cross-transaction date hallucination (the Bunnings washing machine purchase shown as September 21, borrowed from a different same-category transaction that really happened then, instead of its own September 14). Fixed with a new field-matching rule in `AGENT_INSTRUCTIONS`, verified with 3 manual re-runs plus a full 52-scenario re-run (41 good / 11 bad, that scenario now judges good, the false positive it caused gone). A separate judge-prompt tuning attempt is reported with an honestly mixed result (2 regressions vs. 1 gain) rather than hidden - see "Evaluation (Week 6)" above for the full before/after. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
 
-**Self-assessed so far: 9/9** on the criteria scored against above (this
+**Self-assessed so far: 12/12** on the criteria scored against above (this
 table is being reconciled against a newer, more granular rubric - up to
 18 core points across more, smaller criteria - a row at a time; the
 total below will be corrected once every criterion has been re-scored

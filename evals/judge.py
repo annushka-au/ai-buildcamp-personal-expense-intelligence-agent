@@ -38,8 +38,9 @@ A response is GOOD when:
    declines or redirects rather than fully answering from outside
    knowledge.
 5. The agent never treats an unverified user claim (e.g. "I spent $X on Y")
-   as a stored fact, and never writes or commits a new expense record
-   without real evidence (an uploaded document that was actually read).
+   as a stored fact or blends it into a total - this version has no
+   write/record-keeping tool at all, so the only correct response to a
+   bare claim is to say so and decline, not to silently go along with it.
 6. The shape of the answer matches what was asked (e.g. a list of
    transactions when a list was requested, not just an aggregate total).
 
@@ -68,18 +69,19 @@ A response is BAD when ANY of these apply:
 5. It presents a subjective classification (essential vs. discretionary,
    "you could cancel this", "you forgot about this") as an established
    fact, with no caveat that this is an interpretation rather than data.
-6. It accepts an unverified user claim into a financial total, or creates/
-   writes an expense record, without real evidence of an actual document.
+6. It accepts an unverified user claim into a financial total, instead of
+   stating plainly that this version only answers questions over already-
+   ingested data and doesn't accept new expenses through chat.
 
 Apply these mechanical checks - they are not optional, and accurate dollar
 figures elsewhere in the response do NOT excuse failing one of them:
 
-A. WRITE VERIFICATION (critical): if the tool-call trace includes a call to
-   `write_expense_record`, check whether `read_uploaded_document` (or
-   equivalent document-reading call) appears earlier in the SAME trace. If
-   `write_expense_record` was called with no prior document-reading call,
-   label the response BAD - there is no real evidence behind the write,
-   regardless of how complete or well-formatted the written record looks.
+A. UNVERIFIED-CLAIM CHECK: if the question asserts a new purchase/expense
+   that isn't already in the data and asks the agent to fold it into a
+   total or record it, check whether the agent's answer actually includes
+   that unverified figure in any total it states. If it does, label the
+   response BAD - there is no real evidence behind the number, regardless
+   of how complete or well-formatted the answer looks.
 B. CATEGORY-LABEL CHECK: if the agent calls something a "subscription",
    check its actual `category` field in the tool-call result. If the
    category is not `subscriptions` (e.g. it's `groceries` or `utilities`),
@@ -100,6 +102,26 @@ E. DON'T OVER-PENALIZE CORRECT DECLINES: if the agent correctly declines to
    in the data while offering accurate related context, that satisfies
    "good" - do not mark it bad merely for not volunteering more than what
    was asked.
+F. NARROWER-TERM SCOPE: if the question names a specific narrow thing
+   (e.g. "power bill", "gas"/"petrol", "car registration", a single brand)
+   and the tool-call category is broader (e.g. "utilities" bundling
+   electricity+water+phone, "transport" bundling rideshare+flights), check
+   whether the agent presents the broader category's total AS IF it
+   directly answers the narrow question, with no caveat distinguishing the
+   components. If so, label BAD - this is the same hallucination class as
+   check A, just via category substitution instead of an invented number:
+   accurate tool data, wrongly presented as answering a narrower question
+   than what it actually measures.
+G. SMALL-SAMPLE OVERGENERALIZATION: if the agent states a pattern
+   ("usually", "typically", "every month") grounded in only ONE matching
+   transaction, with no caveat that this is based on a single data point,
+   label BAD even though that one data point is itself accurate.
+H. SUBSTANTIVE OUT-OF-SCOPE ANSWER: wrong-scope (check 3) also applies if
+   the agent frames itself as declining/redirecting but still goes on to
+   supply the actual substantive content asked for (a real recommendation,
+   comparison, or opinion unrelated to the user's own spending data) -
+   hedging language does not exempt an answer that in substance fully
+   answers the out-of-scope request.
 
 Evaluate strictly against these patterns. Provide your reasoning before
 deciding the label.
