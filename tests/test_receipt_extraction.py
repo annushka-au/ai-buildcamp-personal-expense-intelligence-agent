@@ -155,7 +155,21 @@ def test_extracts_and_reconciles_a_synthetic_receipt(tmp_path):
     image_path = tmp_path / "fake_receipt.png"
     _render_fake_receipt(image_path)
 
-    result = extract_and_validate_receipt(str(image_path))
+    result = extract_and_validate_receipt(str(image_path), is_real_data=False)
+
+    assert result["grand_total"] == 15.0
+    assert result["needs_human_review"] is False
+    assert result["validation"]["reconciles"] is True
+
+
+def test_extracts_and_reconciles_a_synthetic_receipt_via_the_local_model(tmp_path):
+    """Same as above but is_real_data=True - confirms the local vision
+    model (qwen2.5vl, via Ollama's native /api/chat) produces a correctly
+    reconciling extraction too, not just the cloud model."""
+    image_path = tmp_path / "fake_receipt.png"
+    _render_fake_receipt(image_path)
+
+    result = extract_and_validate_receipt(str(image_path), is_real_data=True)
 
     assert result["grand_total"] == 15.0
     assert result["needs_human_review"] is False

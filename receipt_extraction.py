@@ -25,9 +25,19 @@ discount line - both of which the reconciliation check correctly caught.
 import base64
 import json
 import mimetypes
+import os
 from pathlib import Path
 
+import httpx
+
 from agent import openai_client
+
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+# A vision-capable local model - qwen3 (agent.py's LOCAL_CHAT_MODEL) is
+# text-only, so receipt images need a separate local model. Confirmed
+# live: qwen2.5vl:7b correctly extracts a synthetic test receipt via
+# Ollama's native /api/chat + a `format` JSON schema in ~14s.
+LOCAL_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:7b")
 
 RECONCILE_TOLERANCE = 0.02  # cents of rounding slack
 
@@ -108,13 +118,19 @@ see was misread. Return the corrected extraction in the same format.
 """.strip()
 
 
-def extract_receipt(image_path, model="gpt-4o-mini", retry_context=None):
+def extract_receipt(image_path, is_real_data, model="gpt-4o-mini", retry_context=None):
     """Sends the receipt image to a vision-capable model and returns the
     raw extracted fields - no reconciliation yet.
 
     retry_context, if given, is a (previous_extracted, validation) tuple -
     used to ask the model to re-examine the same image after a failed
     reconciliation, instead of a fresh blind read.
+
+    is_real_data is required, never defaulted - same guardrail pattern as
+    ingest.py's infer_merchant_and_category: a real household's receipt
+    image must never reach a paid cloud vision model, so which branch
+    runs is a hard-coded fact about which stage subfolder the file came
+    from (see stage_scanner.py), not an option left unset.
     """
     image_path = Path(image_path)
     mime_type = mimetypes.guess_type(image_path.name)[0] or "image/jpeg"
@@ -133,6 +149,12 @@ def extract_receipt(image_path, model="gpt-4o-mini", retry_context=None):
     else:
         prompt_text = "Extract this receipt's data."
 
+    if is_real_data:
+        return _extract_via_local_model(prompt_text, b64_image)
+    return _extract_via_cloud(prompt_text, mime_type, b64_image, model)
+
+
+def _extract_via_cloud(prompt_text, mime_type, b64_image, model):
     response = openai_client.responses.create(
         model=model,
         input=[
@@ -160,6 +182,30 @@ def extract_receipt(image_path, model="gpt-4o-mini", retry_context=None):
     )
 
     return json.loads(response.output_text)
+
+
+def _extract_via_local_model(prompt_text, b64_image):
+    """Ollama's native /api/chat (not the OpenAI-compatible /v1/ shim) -
+    same reasoning as ingest.py's _infer_via_local_model: the native
+    endpoint's `format` param reliably produces structured JSON output
+    for a local model. This call never leaves localhost. Confirmed live
+    against a synthetic test receipt: qwen2.5vl:7b extracts correctly in
+    ~14s."""
+    response = httpx.post(
+        f"{OLLAMA_BASE_URL}/api/chat",
+        json={
+            "model": LOCAL_VISION_MODEL,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": EXTRACTION_INSTRUCTIONS},
+                {"role": "user", "content": prompt_text, "images": [b64_image]},
+            ],
+            "format": RECEIPT_EXTRACTION_SCHEMA,
+        },
+        timeout=120,
+    )
+    response.raise_for_status()
+    return json.loads(response.json()["message"]["content"])
 
 
 def find_likely_duplicate_amounts(line_items):
@@ -233,9 +279,9 @@ def reconcile_totals(extracted, tolerance=RECONCILE_TOLERANCE):
     return result
 
 
-def extract_and_validate_receipt(image_path, model="gpt-4o-mini", max_attempts=2):
+def extract_and_validate_receipt(image_path, is_real_data, model="gpt-4o-mini", max_attempts=2):
     """Extracts a receipt and reconciles it - the function other code (the
-    extraction agent, a future stage-folder processor) should actually use.
+    extraction agent, ingest.py's process_receipt) should actually use.
 
     If the first reconciliation fails, this doesn't give up immediately: it
     shows the model its own discrepancy and the image again, and asks it to
@@ -243,15 +289,16 @@ def extract_and_validate_receipt(image_path, model="gpt-4o-mini", max_attempts=2
     total. needs_human_review is only True if it still doesn't reconcile
     after every attempt - a human should only see what the model couldn't
     resolve on its own.
-    """
-    extracted = extract_receipt(image_path, model=model)
+
+    is_real_data is required, never defaulted - see extract_receipt."""
+    extracted = extract_receipt(image_path, is_real_data, model=model)
     validation = reconcile_totals(extracted)
     attempts = [{"extracted": extracted, "validation": validation}]
 
     attempt = 1
     while not validation["reconciles"] and attempt < max_attempts:
         extracted = extract_receipt(
-            image_path, model=model, retry_context=(extracted, validation)
+            image_path, is_real_data, model=model, retry_context=(extracted, validation)
         )
         validation = reconcile_totals(extracted)
         attempts.append({"extracted": extracted, "validation": validation})

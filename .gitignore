@@ -10,14 +10,16 @@ SESSION_LOG.md
 # Real files dropped here for manual/local testing must never be
 # committed - only the folder structure is. Bank statements and
 # receipts/invoices are kept in separate folders so they're never mixed;
-# bank statements are further split into real/ (local-model-only) and
-# synthetic/ (cloud-LLM) subfolders - see stage_scanner.py.
+# both are further split into real/ (local-model-only) and synthetic/
+# (cloud-LLM) subfolders - see stage_scanner.py.
 data/stage/bank_statements/real/*
 !data/stage/bank_statements/real/.gitkeep
 data/stage/bank_statements/synthetic/*
 !data/stage/bank_statements/synthetic/.gitkeep
-data/stage/receipts/*
-!data/stage/receipts/.gitkeep
+data/stage/receipts/real/*
+!data/stage/receipts/real/.gitkeep
+data/stage/receipts/synthetic/*
+!data/stage/receipts/synthetic/.gitkeep
 
 # Failed-transaction CSVs (ingest.py's FAILED_DIR) can contain real
 # transaction data (date/description/amount/account) - never committed,

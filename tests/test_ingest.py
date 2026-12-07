@@ -63,11 +63,11 @@ def test_pending_file_is_processed_once_and_not_reprocessed(tmp_path, monkeypatc
     merchant = f"Test Merchant {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
         ingest, "extract_and_validate_receipt",
-        lambda p: _fake_extraction(merchant, "2026-11-01", 20.0),
+        lambda p, is_real_data: _fake_extraction(merchant, "2026-11-01", 20.0),
     )
 
-    ingest.process_receipt(HOUSEHOLD, path)
-    ingest.process_receipt(HOUSEHOLD, path)  # second call on the same file must be a no-op
+    ingest.process_receipt(HOUSEHOLD, path, is_real_data=False)
+    ingest.process_receipt(HOUSEHOLD, path, is_real_data=False)  # second call on the same file must be a no-op
 
     with db_connection.cursor() as cur:
         cur.execute("SELECT count(*) FROM staged_files WHERE file_name = %s", (file_name,))
@@ -89,10 +89,10 @@ def test_duplicate_receipt_is_marked_duplicate_not_reinserted(tmp_path, monkeypa
 
     monkeypatch.setattr(
         ingest, "extract_and_validate_receipt",
-        lambda p: _fake_extraction(merchant, "2026-11-02", 42.5),
+        lambda p, is_real_data: _fake_extraction(merchant, "2026-11-02", 42.5),
     )
 
-    ingest.process_receipt(HOUSEHOLD, path)
+    ingest.process_receipt(HOUSEHOLD, path, is_real_data=False)
 
     with db_connection.cursor() as cur:
         cur.execute(
@@ -115,10 +115,10 @@ def test_non_reconciling_receipt_is_marked_needs_human_review(tmp_path, monkeypa
 
     monkeypatch.setattr(
         ingest, "extract_and_validate_receipt",
-        lambda p: _fake_extraction(merchant, "2026-11-03", 99.0, needs_human_review=True),
+        lambda p, is_real_data: _fake_extraction(merchant, "2026-11-03", 99.0, needs_human_review=True),
     )
 
-    ingest.process_receipt(HOUSEHOLD, path)
+    ingest.process_receipt(HOUSEHOLD, path, is_real_data=False)
 
     with db_connection.cursor() as cur:
         cur.execute(
@@ -144,11 +144,11 @@ def test_same_file_name_is_processed_independently_per_household(tmp_path, monke
     merchant = f"Test Merchant {uuid.uuid4().hex[:8]}"
     monkeypatch.setattr(
         ingest, "extract_and_validate_receipt",
-        lambda p: _fake_extraction(merchant, "2026-11-04", 15.0),
+        lambda p, is_real_data: _fake_extraction(merchant, "2026-11-04", 15.0),
     )
 
-    ingest.process_receipt("household-1", path)
-    ingest.process_receipt("household-2", path)  # same file, different household - not a no-op
+    ingest.process_receipt("household-1", path, is_real_data=False)
+    ingest.process_receipt("household-2", path, is_real_data=False)  # same file, different household - not a no-op
 
     with db_connection.cursor() as cur:
         cur.execute("SELECT count(*) FROM staged_files WHERE file_name = %s", (file_name,))

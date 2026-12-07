@@ -251,7 +251,7 @@ an empty database).
 `.github/workflows/tests.yml` runs the full test suite on every push to
 `main` and every pull request: a `pgvector/pgvector:pg17` Postgres service,
 schema + staging SQL applied, `db/seed_expenses.py` run, then
-`uv run python -m pytest -v` - the same 88 tests, nothing mocked, that run
+`uv run python -m pytest -v` - the same 90 tests, nothing mocked, that run
 locally.
 
 Required repository secret: **`OPENAI_API_KEY`** (Settings → Secrets and
@@ -338,22 +338,24 @@ This is currently just a dry prototype - a single simple test (`tests/test_agent
 code directly, without the watcher running, if you want to check what a
 file parses into before dropping it in:
 
-1. Drop your real CSV export into `data/stage/bank_statements/real/` (and
-   any real receipt photos/PDFs into `data/stage/receipts/` - the two are
-   kept in separate folders on purpose, never mixed). **This is safe** -
-   both folders are in `.gitignore`, so anything you put there never gets
-   committed, no matter what. Only each folder's `.gitkeep` (an empty
-   placeholder) is tracked, to keep the folder structure itself in the repo.
+1. Drop your real CSV export into `data/stage/bank_statements/real/` and
+   any real receipt photos/PDFs into `data/stage/receipts/real/` - bank
+   statements and receipts are kept in separate folders on purpose, never
+   mixed. **This is safe** - every stage folder is in `.gitignore`, so
+   anything you put there never gets committed, no matter what. Only each
+   folder's `.gitkeep` (an empty placeholder) is tracked, to keep the
+   folder structure itself in the repo.
 
-   `real/` vs `data/stage/bank_statements/synthetic/` is itself a
-   guardrail, not just an organizing convention: `ingest.py` always routes
-   `real/` files through a **local** model (Ollama) for merchant/category
-   inference, and `synthetic/` files through whichever cloud LLM is
-   configured - a real household's real bank data never reaches a paid
-   API no matter what `LLM_PROVIDER`/`CLOUD_LLM_*` says, because the
-   routing is decided by which folder the file is in, not a setting that
-   could be left wrong. See "Local-only processing for real bank data"
-   below for setup and the config knobs.
+   `real/` vs `synthetic/` (under both `bank_statements/` and `receipts/`)
+   is itself a guardrail, not just an organizing convention: `ingest.py`
+   always routes `real/` files through a **local** model (Ollama) - text
+   for bank-statement merchant/category inference, vision for receipt
+   images - and `synthetic/` files through whichever cloud LLM is
+   configured - a real household's real data never reaches a paid API no
+   matter what `LLM_PROVIDER`/`CLOUD_LLM_*` says, because the routing is
+   decided by which folder the file is in, not a setting that could be
+   left wrong. See "Local-only processing for real bank data" below for
+   setup and the config knobs.
 
 2. Run the parser against it directly:
 
@@ -572,7 +574,11 @@ statements and receipts/invoices are never mixed together:
 
 - `data/stage/bank_statements/` - CSV/OFX/QIF exports, further split into
   `real/` and `synthetic/` subfolders (see below)
-- `data/stage/receipts/` - photos, PDFs, or text receipts/bills/invoices
+- `data/stage/receipts/` - photos, PDFs, or text receipts/bills/invoices,
+  also split into `real/` and `synthetic/` subfolders - same local-vs-
+  cloud routing guarantee as bank statements, just with a vision model on
+  the local side (`OLLAMA_VISION_MODEL`, default `qwen2.5vl:7b`) instead
+  of a text model
 
 Both top-level paths are configurable via `STAGE_BANK_DIR`/
 `STAGE_RECEIPTS_DIR` in `.env` (see `.env.example`) if you'd rather point
@@ -634,6 +640,15 @@ same code-bound-guardrail pattern this project already uses for
 `household_id` (see "Multi-household support" above): which branch runs
 is a hard fact about which folder a file came from, never a setting that
 could be left wrong and silently fall through to the cloud.
+
+**Receipt images follow the identical split**, one level down at
+`data/stage/receipts/{real,synthetic}/`. `qwen3:4b` is text-only, so a
+real receipt photo routes to a separate local **vision** model instead
+(`OLLAMA_VISION_MODEL`, default `qwen2.5vl:7b` - `ollama pull qwen2.5vl:7b`),
+over the same native `/api/chat` endpoint with a `format` JSON schema for
+structured output; `synthetic/` receipts go through the same cloud vision
+model (`openai_client`, default `gpt-4o-mini`) as before. Confirmed live:
+a synthetic test receipt reconciles correctly through both branches.
 
 **Embeddings follow the same split, into two separate tables, not just two
 columns.** A real household's real data and the seeded synthetic/demo
@@ -824,7 +839,7 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 |---|---|---|
 | Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
 | Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
-| Testing | 4/4 | 88 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
+| Testing | 4/4 | 90 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
 | Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
