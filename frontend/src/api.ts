@@ -14,19 +14,27 @@ export function fetchHouseholds(): Promise<Household[]> {
   return fetchJson<Household[]>("/households")
 }
 
-export function fetchDashboard(householdId: string): Promise<DashboardData> {
+export function fetchDashboard(
+  householdId: string,
+  isRealData: boolean
+): Promise<DashboardData> {
   return fetchJson<DashboardData>(
-    `/dashboard?household_id=${encodeURIComponent(householdId)}`
+    `/dashboard?household_id=${encodeURIComponent(householdId)}&is_real_data=${isRealData}`
   )
 }
 
 export function sendChatMessage(
   question: string,
-  householdId: string
+  householdId: string,
+  isRealData: boolean
 ): Promise<ChatResponse> {
   return fetchJson<ChatResponse>("/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, household_id: householdId }),
+    body: JSON.stringify({
+      question,
+      household_id: householdId,
+      is_real_data: isRealData,
+    }),
   })
 }

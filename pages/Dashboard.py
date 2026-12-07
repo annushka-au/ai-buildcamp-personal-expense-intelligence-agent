@@ -17,15 +17,27 @@ from agent import find_anomalies, find_recurring_charges, get_budget_comparison,
 st.set_page_config(page_title="Expense Dashboard", page_icon="📊")
 st.title("📊 Spending Dashboard")
 
-# Same session_state key as app.py's picker, so a household chosen on
-# either page is remembered when you switch between them.
-households = list_households()
-selected_household = st.selectbox(
-    "Household", households, format_func=lambda h: h["name"], key="household"
-)
-household_id = selected_household["id"]
+# Same session_state keys as app.py's pickers, so a choice made on either
+# page is remembered when you switch between them.
+col1, col2 = st.columns([2, 1])
+with col1:
+    households = list_households()
+    selected_household = st.selectbox(
+        "Household", households, format_func=lambda h: h["name"], key="household"
+    )
+    household_id = selected_household["id"]
+with col2:
+    data_source = st.radio(
+        "Data source", ["Demo data", "Real data"], key="data_source", horizontal=True,
+    )
+    is_real_data = data_source == "Real data"
 
-by_category = query_expenses(household_id, group_by="category", aggregate="sum")
+if is_real_data:
+    st.warning("🔴 **REAL DATA** - this household's actual spending, answered locally (never a paid LLM).")
+else:
+    st.info("🟢 **DEMO DATA** - the seeded synthetic dataset, for testing/presentation.")
+
+by_category = query_expenses(household_id, group_by="category", aggregate="sum", is_real_data=is_real_data)
 if by_category:
     st.subheader("Spend by category")
     df = pd.DataFrame(by_category).set_index("group")
@@ -33,13 +45,13 @@ if by_category:
 else:
     st.info("No expense records yet.")
 
-by_month = query_expenses(household_id, group_by="month", aggregate="sum")
+by_month = query_expenses(household_id, group_by="month", aggregate="sum", is_real_data=is_real_data)
 if by_month:
     st.subheader("Spend by month")
     df = pd.DataFrame(by_month).set_index("group")
     st.line_chart(df["value"])
 
-budget = get_budget_comparison(household_id)
+budget = get_budget_comparison(household_id, is_real_data=is_real_data)
 st.subheader(f"Budget vs. actual ({budget['month']})" if budget["month"] else "Budget vs. actual")
 if budget["categories"]:
     table = pd.DataFrame([
@@ -68,7 +80,7 @@ if budget["categories"]:
 else:
     st.info("No budgets set for this household yet.")
 
-anomalies = find_anomalies(household_id)
+anomalies = find_anomalies(household_id, is_real_data=is_real_data)
 st.subheader("Anomalies")
 if anomalies:
     st.warning(
@@ -96,7 +108,7 @@ else:
     st.info("No anomalies detected - every transaction is in line with this household's own typical spending per category.")
 
 st.subheader("Recurring charges")
-recurring = find_recurring_charges(household_id)
+recurring = find_recurring_charges(household_id, is_real_data=is_real_data)
 if recurring:
     table = [
         {

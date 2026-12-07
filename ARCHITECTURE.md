@@ -158,11 +158,17 @@ proves (and what it deliberately doesn't - real authentication).
 table, not just by row.** `real_expenses` (a real household's real bank/
 receipt data, `vector(768)` local embeddings) and `expenses` (the seeded
 synthetic/demo dataset, `vector(1536)` OpenAI embeddings) are physically
-separate tables, not a shared one filtered by a column - `write_expense_record`/
-`check_duplicate_expense` take `is_real_data` (default `False`) and
-resolve both the table and the embedding model from `agent.py`'s
-`EXPENSE_TABLES` dict. See README.md's "Local-only processing for real
-bank data".
+separate tables, not a shared one filtered by a column. Every tool
+function that touches either table - `write_expense_record`,
+`check_duplicate_expense`, `query_expenses`, `search_expenses`,
+`find_recurring_charges`, `get_budget_comparison`, `find_anomalies` -
+takes `is_real_data` (default `False`, never exposed via `TOOL_SCHEMAS`,
+same guardrail shape as `household_id`) and resolves both the table and
+(for the two embedding-touching functions) the embedding model from
+`agent.py`'s `EXPENSE_TABLES` dict. Every UI exposes this as an explicit
+"Demo data" / "Real data" picker next to the household picker, with a
+banner stating which is active - see README.md's "Local-only processing
+for real bank data".
 
 ## UI layer
 

@@ -160,8 +160,14 @@ function SectionSkeleton() {
   )
 }
 
-export default function DashboardView({ householdId }: { householdId: string }) {
-  const { data, isPending, isError, error } = useDashboard(householdId)
+export default function DashboardView({
+  householdId,
+  isRealData,
+}: {
+  householdId: string
+  isRealData: boolean
+}) {
+  const { data, isPending, isError, error } = useDashboard(householdId, isRealData)
   const dashboardRef = useRef<HTMLDivElement>(null)
   const [isExportingPdf, setIsExportingPdf] = useState(false)
 
@@ -174,7 +180,10 @@ export default function DashboardView({ householdId }: { householdId: string }) 
       // this one rarely-used button; this keeps them out of the initial
       // bundle entirely until someone actually clicks "Export PDF".
       const { exportElementToPdf } = await import("@/lib/pdf")
-      await exportElementToPdf(dashboardRef.current, `dashboard-${householdId}.pdf`)
+      await exportElementToPdf(
+        dashboardRef.current,
+        `dashboard-${householdId}-${isRealData ? "real" : "demo"}.pdf`
+      )
     } finally {
       setIsExportingPdf(false)
     }

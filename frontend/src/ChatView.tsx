@@ -53,10 +53,16 @@ function ToolCallPanel({ toolCalls }: { toolCalls: ToolCall[] }) {
   )
 }
 
-export default function ChatView({ householdId }: { householdId: string }) {
+export default function ChatView({
+  householdId,
+  isRealData,
+}: {
+  householdId: string
+  isRealData: boolean
+}) {
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState("")
-  const chat = useChatMutation(householdId)
+  const chat = useChatMutation(householdId, isRealData)
   const bottomRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {

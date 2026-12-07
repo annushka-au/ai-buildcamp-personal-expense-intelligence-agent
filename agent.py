@@ -100,7 +100,7 @@ def list_households():
         return cur.fetchall()
 
 
-def get_budget_comparison(household_id, month=None):
+def get_budget_comparison(household_id, month=None, is_real_data=False):
     """Actual vs. budget per category for one month - a dashboard helper
     (pages/Dashboard.py, GET /dashboard), not an LLM tool.
 
@@ -112,13 +112,19 @@ def get_budget_comparison(household_id, month=None):
     month that's mostly just zeros. A category with no budget row isn't
     included (nothing to compare against); a category with a budget but
     no spending that month shows actual=0, not an error.
+
+    is_real_data (default False) picks `expenses` vs `real_expenses` - see
+    EXPENSE_TABLES. `budgets` itself isn't split by data source - a
+    household's budget targets are the same numbers regardless of which
+    table its transactions are read from.
     """
+    table = EXPENSE_TABLES[is_real_data]
     with db_connection.cursor(row_factory=dict_row) as cur:
         if month is None:
             cur.execute(
-                """
+                f"""
                 SELECT to_char(date, 'YYYY-MM') AS month
-                FROM expenses WHERE household_id = %s
+                FROM {table} WHERE household_id = %s
                 GROUP BY month HAVING COUNT(*) >= 3
                 ORDER BY month DESC LIMIT 1
                 """,
@@ -128,11 +134,11 @@ def get_budget_comparison(household_id, month=None):
             month = row["month"] if row else None
 
         cur.execute(
-            """
+            f"""
             SELECT b.category, b.monthly_amount AS budget,
                    COALESCE(SUM(e.total), 0) AS actual
             FROM budgets b
-            LEFT JOIN expenses e
+            LEFT JOIN {table} e
                 ON e.household_id = b.household_id
                 AND e.category = b.category
                 AND to_char(e.date, 'YYYY-MM') = %s
@@ -159,7 +165,7 @@ def get_budget_comparison(household_id, month=None):
     return {"month": month, "categories": categories}
 
 
-def find_anomalies(household_id, threshold_multiplier=3):
+def find_anomalies(household_id, threshold_multiplier=3, is_real_data=False):
     """Flags transactions whose amount is unusually large relative to
     this household's *other* transactions in the same category - a
     statistical outlier check, distinct from (and complementary to)
@@ -170,10 +176,13 @@ def find_anomalies(household_id, threshold_multiplier=3):
     transaction can't inflate its own baseline and mask itself. A
     category needs at least 2 transactions to have anything to compare
     against; a lone transaction in a category is never flagged.
+
+    is_real_data (default False) picks `expenses` vs `real_expenses`.
     """
+    table = EXPENSE_TABLES[is_real_data]
     with db_connection.cursor(row_factory=dict_row) as cur:
         cur.execute(
-            "SELECT id, date, merchant, category, description, total FROM expenses WHERE household_id = %s",
+            f"SELECT id, date, merchant, category, description, total FROM {table} WHERE household_id = %s",
             (household_id,),
         )
         rows = [_row_to_record(r) for r in cur.fetchall()]
@@ -202,7 +211,7 @@ def find_anomalies(household_id, threshold_multiplier=3):
 # Expenses tools
 # ---------------------------------------------------------------------
 
-def search_expenses(household_id, query):
+def search_expenses(household_id, query, is_real_data=False):
     """Hybrid semantic + keyword search over merchant, category, and
     description. Use for open-ended or explanatory questions.
 
@@ -220,8 +229,14 @@ def search_expenses(household_id, query):
     bound by the caller (see run_agent_traced), never something the model
     fills in, so one household's agent session can't be made to read
     another's spending no matter what the model is asked to do.
+
+    is_real_data (default False) picks `expenses` vs `real_expenses`
+    (EXPENSE_TABLES) and, to match, which model embeds the query text
+    itself - a cloud-embedded query vector isn't comparable to
+    real_expenses' local-embedded rows, or vice versa.
     """
-    embedding = embed_text(openai_client, query)
+    table = EXPENSE_TABLES[is_real_data]
+    embedding = embed_text_local(query) if is_real_data else embed_text(openai_client, query)
     # OR the query's words together ('a | b | c') rather than using
     # plainto_tsquery's implicit AND - an AND of every word in a whole
     # question (including words like "unusually" no record's text will
@@ -231,9 +246,9 @@ def search_expenses(household_id, query):
 
     with db_connection.cursor(row_factory=dict_row) as cur:
         cur.execute(
-            """
+            f"""
             SELECT id, date, merchant, category, description, total
-            FROM expenses
+            FROM {table}
             WHERE household_id = %(household_id)s
             ORDER BY
                 to_tsvector('english', merchant || ' ' || category || ' ' || description)
@@ -247,9 +262,12 @@ def search_expenses(household_id, query):
     return [_row_to_record(r) for r in rows]
 
 
-def query_expenses(household_id, filters=None, group_by=None, aggregate=None):
+def query_expenses(household_id, filters=None, group_by=None, aggregate=None, is_real_data=False):
     """Exact filter and/or aggregation over the expense table.
-    Use when the answer needs a real number or a complete, deterministic match."""
+    Use when the answer needs a real number or a complete, deterministic
+    match. is_real_data (default False) picks `expenses` vs
+    `real_expenses` (EXPENSE_TABLES)."""
+    table = EXPENSE_TABLES[is_real_data]
     filters = filters or {}
     merchant = filters.get("merchant")
     category = filters.get("category")
@@ -276,7 +294,7 @@ def query_expenses(household_id, filters=None, group_by=None, aggregate=None):
         with db_connection.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 f"SELECT id, date, merchant, category, description, total "
-                f"FROM expenses {where_sql} ORDER BY date",
+                f"FROM {table} {where_sql} ORDER BY date",
                 params,
             )
             rows = cur.fetchall()
@@ -296,7 +314,7 @@ def query_expenses(household_id, filters=None, group_by=None, aggregate=None):
     with db_connection.cursor() as cur:
         cur.execute(
             f"SELECT {group_expr} AS grp, {agg_expr} AS value "
-            f"FROM expenses {where_sql} GROUP BY {group_expr} ORDER BY {group_expr}",
+            f"FROM {table} {where_sql} GROUP BY {group_expr} ORDER BY {group_expr}",
             params,
         )
         rows = cur.fetchall()
@@ -307,21 +325,25 @@ def query_expenses(household_id, filters=None, group_by=None, aggregate=None):
     ]
 
 
-def find_recurring_charges(household_id, min_occurrences=2, amount_tolerance_pct=10, category=None):
+def find_recurring_charges(
+    household_id, min_occurrences=2, amount_tolerance_pct=10, category=None, is_real_data=False,
+):
     """Groups transactions by merchant and flags ones that repeat at a similar
     amount, to catch recurring bills/subscriptions even outside the
-    'subscriptions' category."""
+    'subscriptions' category. is_real_data (default False) picks
+    `expenses` vs `real_expenses` (EXPENSE_TABLES)."""
+    table = EXPENSE_TABLES[is_real_data]
     with db_connection.cursor(row_factory=dict_row) as cur:
         if category:
             cur.execute(
-                "SELECT id, date, merchant, category, description, total "
-                "FROM expenses WHERE household_id = %s AND LOWER(category) = LOWER(%s)",
+                f"SELECT id, date, merchant, category, description, total "
+                f"FROM {table} WHERE household_id = %s AND LOWER(category) = LOWER(%s)",
                 (household_id, category),
             )
         else:
             cur.execute(
-                "SELECT id, date, merchant, category, description, total "
-                "FROM expenses WHERE household_id = %s",
+                f"SELECT id, date, merchant, category, description, total "
+                f"FROM {table} WHERE household_id = %s",
                 (household_id,),
             )
         documents = [_row_to_record(r) for r in cur.fetchall()]
@@ -579,6 +601,12 @@ TOOL_FUNCTIONS = {
     "write_expense_record": write_expense_record,
 }
 
+# Every tool except read_uploaded_document is scoped to the expenses/
+# real_expenses tables and accepts is_real_data - read_uploaded_document
+# reads from data/uploads/, not either table, so it's excluded here
+# rather than given a parameter it would just ignore.
+EXPENSE_TABLE_TOOLS = set(TOOL_FUNCTIONS) - {"read_uploaded_document"}
+
 
 # ---------------------------------------------------------------------
 # Agent instructions
@@ -661,7 +689,7 @@ General rules:
 # The agent loop
 # ---------------------------------------------------------------------
 
-def run_agent_traced(question, household_id, max_iterations=8, model=DEFAULT_MODEL):
+def run_agent_traced(question, household_id, is_real_data=False, max_iterations=8, model=DEFAULT_MODEL):
     """Same loop as run_agent, but also returns the list of tool calls made
     (name, args, result) so tests can assert on tool usage, not just the
     final text.
@@ -673,6 +701,11 @@ def run_agent_traced(question, household_id, max_iterations=8, model=DEFAULT_MOD
     via TOOL_SCHEMAS; it's bound here, in code, and passed straight to
     each tool call, so the model has no way to request a different
     household's data no matter how a question is phrased.
+
+    `is_real_data` (default False, so existing callers keep answering from
+    `expenses` unchanged) is bound the same way - never exposed via
+    TOOL_SCHEMAS, passed straight to every tool except
+    read_uploaded_document (which isn't expenses-table-scoped at all).
 
     The whole call is wrapped in one Logfire span ("agent_session") so every
     LLM request (auto-instrumented via logfire.instrument_openai) and every
@@ -696,7 +729,9 @@ def run_agent_traced(question, household_id, max_iterations=8, model=DEFAULT_MOD
     total_input_tokens = 0
     total_output_tokens = 0
 
-    with logfire.span("agent_session", question=question, household_id=household_id):
+    with logfire.span(
+        "agent_session", question=question, household_id=household_id, is_real_data=is_real_data,
+    ):
         for _ in range(max_iterations):
             response = openai_client.responses.create(
                 model=model,
@@ -728,8 +763,11 @@ def run_agent_traced(question, household_id, max_iterations=8, model=DEFAULT_MOD
             for call in function_calls:
                 args = json.loads(call.arguments)
                 blocked = check_write_allowed(call.name, tool_calls_trace)
+                kwargs = dict(args)
+                if call.name in EXPENSE_TABLE_TOOLS:
+                    kwargs["is_real_data"] = is_real_data
                 with logfire.span("tool_call", name=call.name, args=args, blocked=bool(blocked)):
-                    result = blocked or TOOL_FUNCTIONS[call.name](household_id, **args)
+                    result = blocked or TOOL_FUNCTIONS[call.name](household_id, **kwargs)
                 tool_calls_trace.append({"name": call.name, "args": args, "result": result})
 
                 messages.append({
@@ -747,8 +785,8 @@ def run_agent_traced(question, household_id, max_iterations=8, model=DEFAULT_MOD
         return "Reached the maximum number of tool calls without a final answer.", tool_calls_trace
 
 
-def run_agent(question, household_id, max_iterations=8, model=DEFAULT_MODEL):
+def run_agent(question, household_id, is_real_data=False, max_iterations=8, model=DEFAULT_MODEL):
     answer, _ = run_agent_traced(
-        question, household_id, max_iterations=max_iterations, model=model
+        question, household_id, is_real_data=is_real_data, max_iterations=max_iterations, model=model
     )
     return answer

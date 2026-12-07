@@ -21,20 +21,38 @@ st.set_page_config(page_title="Expense Agent", page_icon="💰")
 st.title("💰 Personal Expense Intelligence Agent")
 st.caption("Ask about your spending. Every question is traced in Logfire.")
 
-households = list_households()
-selected_household = st.selectbox(
-    "Household", households, format_func=lambda h: h["name"], key="household"
-)
-household_id = selected_household["id"]
+col1, col2 = st.columns([2, 1])
+with col1:
+    households = list_households()
+    selected_household = st.selectbox(
+        "Household", households, format_func=lambda h: h["name"], key="household"
+    )
+    household_id = selected_household["id"]
+with col2:
+    # Same session_state key as pages/Dashboard.py's picker, so a choice
+    # made on either page is remembered when you switch between them.
+    data_source = st.radio(
+        "Data source", ["Demo data", "Real data"], key="data_source", horizontal=True,
+    )
+    is_real_data = data_source == "Real data"
+
+if is_real_data:
+    st.warning("🔴 **REAL DATA** - this household's actual spending, answered locally (never a paid LLM).")
+else:
+    st.info("🟢 **DEMO DATA** - the seeded synthetic dataset, for testing/presentation.")
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
-if "messages_household" not in st.session_state or st.session_state.messages_household != household_id:
-    # Switching households starts a fresh chat - the household picker is
-    # the one place the UI must never let a leftover conversation imply
-    # the previous household's data.
+if (
+    st.session_state.get("messages_household") != household_id
+    or st.session_state.get("messages_is_real_data") != is_real_data
+):
+    # Switching households OR data source starts a fresh chat - neither
+    # picker should ever let a leftover conversation imply the wrong
+    # household's or the wrong data source's answers.
     st.session_state.messages = []
     st.session_state.messages_household = household_id
+    st.session_state.messages_is_real_data = is_real_data
 
 
 def render_answer(text):
@@ -69,7 +87,7 @@ if prompt:
 
     with st.chat_message("assistant"):
         with st.spinner("Thinking…"):
-            answer, tool_calls = run_agent_traced(prompt, household_id)
+            answer, tool_calls = run_agent_traced(prompt, household_id, is_real_data=is_real_data)
         render_answer(answer)
         render_tool_calls(tool_calls)
 

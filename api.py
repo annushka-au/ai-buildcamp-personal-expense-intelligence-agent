@@ -56,6 +56,7 @@ async def restrict_to_allowed_network(request: Request, call_next):
 class ChatRequest(BaseModel):
     question: str
     household_id: str
+    is_real_data: bool = False
 
 
 class ChatResponse(BaseModel):
@@ -75,18 +76,20 @@ def households():
 
 @app.post("/chat", response_model=ChatResponse)
 def chat(request: ChatRequest):
-    answer, tool_calls = run_agent_traced(request.question, request.household_id)
+    answer, tool_calls = run_agent_traced(
+        request.question, request.household_id, is_real_data=request.is_real_data,
+    )
     return {"answer": answer, "tool_calls": tool_calls}
 
 
 @app.get("/dashboard")
-def dashboard(household_id: str):
+def dashboard(household_id: str, is_real_data: bool = False):
     """Same calls pages/Dashboard.py's Streamlit page makes, so the React
     dashboard and the Streamlit one can never disagree."""
     return {
-        "by_category": query_expenses(household_id, group_by="category", aggregate="sum"),
-        "by_month": query_expenses(household_id, group_by="month", aggregate="sum"),
-        "recurring": find_recurring_charges(household_id),
-        "budget": get_budget_comparison(household_id),
-        "anomalies": find_anomalies(household_id),
+        "by_category": query_expenses(household_id, group_by="category", aggregate="sum", is_real_data=is_real_data),
+        "by_month": query_expenses(household_id, group_by="month", aggregate="sum", is_real_data=is_real_data),
+        "recurring": find_recurring_charges(household_id, is_real_data=is_real_data),
+        "budget": get_budget_comparison(household_id, is_real_data=is_real_data),
+        "anomalies": find_anomalies(household_id, is_real_data=is_real_data),
     }

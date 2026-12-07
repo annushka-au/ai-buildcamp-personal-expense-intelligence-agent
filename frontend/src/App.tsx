@@ -1,5 +1,6 @@
 import { PiggyBank } from "lucide-react"
 import { useState } from "react"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
   Select,
   SelectContent,
@@ -21,6 +22,12 @@ function App() {
   const [selectedId, setSelectedId] = useState<string>()
   const householdId = selectedId ?? households?.[0]?.id
 
+  // Defaults to demo data - same reasoning as agent.py's
+  // is_real_data=False default: never silently land on a real
+  // household's data as the fallback.
+  const [dataSource, setDataSource] = useState<"demo" | "real">("demo")
+  const isRealData = dataSource === "real"
+
   return (
     <div className="mx-auto max-w-3xl px-6 py-4">
       <header className="flex items-center justify-between gap-4 border-b pb-3">
@@ -29,23 +36,49 @@ function App() {
           Personal Expense Intelligence Agent
         </h1>
 
-        {isPending || !households ? (
-          <Skeleton className="h-9 w-56" />
-        ) : (
-          <Select value={householdId} onValueChange={setSelectedId}>
-            <SelectTrigger className="w-56">
+        <div className="flex items-center gap-2">
+          <Select
+            value={dataSource}
+            onValueChange={(v) => setDataSource(v as "demo" | "real")}
+          >
+            <SelectTrigger className="w-36">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {households.map((h) => (
-                <SelectItem key={h.id} value={h.id}>
-                  {h.name}
-                </SelectItem>
-              ))}
+              <SelectItem value="demo">Demo data</SelectItem>
+              <SelectItem value="real">Real data</SelectItem>
             </SelectContent>
           </Select>
-        )}
+
+          {isPending || !households ? (
+            <Skeleton className="h-9 w-56" />
+          ) : (
+            <Select value={householdId} onValueChange={setSelectedId}>
+              <SelectTrigger className="w-56">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {households.map((h) => (
+                  <SelectItem key={h.id} value={h.id}>
+                    {h.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
       </header>
+
+      <Alert
+        variant={isRealData ? "destructive" : "default"}
+        className="mt-3 py-2"
+      >
+        <AlertDescription>
+          {isRealData
+            ? "🔴 REAL DATA - this household's actual spending, answered locally (never a paid LLM)."
+            : "🟢 DEMO DATA - the seeded synthetic dataset, for testing/presentation."}
+        </AlertDescription>
+      </Alert>
 
       <main className="py-6">
         {!householdId ? (
@@ -57,13 +90,17 @@ function App() {
               <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
             </TabsList>
             <TabsContent value="chat" className="pt-4">
-              {/* key={householdId}: switching households must start a
-                  fresh chat, not keep a conversation implying the old
-                  one's data. */}
-              <ChatView key={householdId} householdId={householdId} />
+              {/* key includes dataSource too: switching household OR
+                  data source must start a fresh chat, not keep a
+                  conversation implying the old one's data/source. */}
+              <ChatView
+                key={`${householdId}-${dataSource}`}
+                householdId={householdId}
+                isRealData={isRealData}
+              />
             </TabsContent>
             <TabsContent value="dashboard" className="pt-4">
-              <DashboardView householdId={householdId} />
+              <DashboardView householdId={householdId} isRealData={isRealData} />
             </TabsContent>
           </Tabs>
         )}

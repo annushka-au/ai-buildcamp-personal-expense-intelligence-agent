@@ -235,7 +235,7 @@ an empty database).
 `.github/workflows/tests.yml` runs the full test suite on every push to
 `main` and every pull request: a `pgvector/pgvector:pg17` Postgres service,
 schema + staging SQL applied, `db/seed_expenses.py` run, then
-`uv run python -m pytest -v` - the same 68 tests, nothing mocked, that run
+`uv run python -m pytest -v` - the same 73 tests, nothing mocked, that run
 locally.
 
 Required repository secret: **`OPENAI_API_KEY`** (Settings → Secrets and
@@ -313,7 +313,7 @@ Run the test suite:
 
 This is currently just a dry prototype - a single simple test (`tests/test_agent.py`) covering one scenario (the agent must not hallucinate a dollar figure when asked about a category, like "entertainment", that doesn't exist in the data), as a first step before building out a fuller test suite.
 
-`tests/test_classify.py`, `tests/test_bank_statement.py`, `tests/test_stage_scanner.py`, and `tests/test_receipt_extraction.py` cover `classify.py`, `bank_statement.py`, `stage_scanner.py`, and `receipt_extraction.py` (the file-ingestion building blocks - see "Ingestion staging" below). These generate their own sample files on the fly using pytest's `tmp_path`, so no test data of any kind is committed to this repo - nothing to inspect or worry about there. `tests/test_ingest.py` covers `ingest.py`'s own orchestration (staging bookkeeping, dedup, writing) against the real database, with `extract_and_validate_receipt` stubbed for determinism and every created row cleaned up afterward. `tests/test_guardrails.py` covers `guardrails.py` - see "Guardrails" below. `tests/test_multi_household.py` proves the two seeded households' data never crosses - see "Multi-household support" above. `tests/test_dashboard_analytics.py` covers `get_budget_comparison`/`find_anomalies` against the real data - see "Try the Agent" above. `tests/test_notifications.py` covers `notifications.py` with `smtplib.SMTP` replaced by a mock - no real email is ever sent by the test suite.
+`tests/test_classify.py`, `tests/test_bank_statement.py`, `tests/test_stage_scanner.py`, and `tests/test_receipt_extraction.py` cover `classify.py`, `bank_statement.py`, `stage_scanner.py`, and `receipt_extraction.py` (the file-ingestion building blocks - see "Ingestion staging" below). These generate their own sample files on the fly using pytest's `tmp_path`, so no test data of any kind is committed to this repo - nothing to inspect or worry about there. `tests/test_ingest.py` covers `ingest.py`'s own orchestration (staging bookkeeping, dedup, writing) against the real database, with `extract_and_validate_receipt` stubbed for determinism and every created row cleaned up afterward. `tests/test_guardrails.py` covers `guardrails.py` - see "Guardrails" below. `tests/test_multi_household.py` proves the two seeded households' data never crosses - see "Multi-household support" above. `tests/test_dashboard_analytics.py` covers `get_budget_comparison`/`find_anomalies` against the real data - see "Try the Agent" above. `tests/test_real_expenses_routing.py` proves `is_real_data` isolates every read-path function (`query_expenses`, `search_expenses`, `find_recurring_charges`, `get_budget_comparison`, `find_anomalies`) to `real_expenses`, not just the write path - see "Local-only processing for real bank data" below. `tests/test_notifications.py` covers `notifications.py` with `smtplib.SMTP` replaced by a mock - no real email is ever sent by the test suite.
 
 ### Testing against your own real bank statement (manual, for now)
 
@@ -608,13 +608,19 @@ pre-existing test keep writing to `expenses` unchanged) and resolve both
 the table and the embedding model from it - `agent.py`'s `EXPENSE_TABLES`
 dict, never a table name an LLM or caller could supply directly.
 
-**Not yet wired up:** the live chat agent, Streamlit, and the React
-dashboard still only ever read `expenses` - `query_expenses`,
-`search_expenses`, `find_recurring_charges`, `get_budget_comparison`, and
-`find_anomalies` haven't been pointed at `real_expenses` yet. Real bank
-data lands safely in its own table today, but isn't yet answerable from
-the chat/dashboard UIs - that's a deliberate follow-up, not an oversight,
-since it decides which table is the default for day-to-day use.
+**Wired into every UI, behind an explicit "Demo data" / "Real data"
+toggle - never a silent default.** `query_expenses`, `search_expenses`,
+`find_recurring_charges`, `get_budget_comparison`, and `find_anomalies`
+all take the same `is_real_data` parameter (default `False`). Streamlit
+(`app.py`'s chat, `pages/Dashboard.py`) and the React frontend
+(`App.tsx`) both show a data-source picker next to the household picker,
+plus a banner line stating which one is active (🟢 demo / 🔴 real) -
+switching either restarts the chat, so a leftover conversation can never
+imply the wrong source. `api.py`'s `/chat` and `/dashboard` both accept
+`is_real_data` the same way. Exactly like `household_id`, it's never part
+of `TOOL_SCHEMAS` - the model can't ask to see the other table no matter
+how a question is phrased; which table a session reads from is decided
+by the UI picker, in code, not by the LLM.
 
 **Email notifications (bank-statement flow only, for now).**
 `notifications.py` sends two emails per bank-statement CSV: one the
@@ -666,7 +672,7 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 |---|---|---|
 | Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
 | Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
-| Testing | 4/4 | 68 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
+| Testing | 4/4 | 73 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
 | Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
