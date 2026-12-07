@@ -17,6 +17,9 @@ interaction run from this app shows up as its own trace in the Logfire
 dashboard - no extra monitoring wiring needed here.
 """
 
+import json
+
+import logfire
 import streamlit as st
 
 from agent import run_agent_traced
@@ -61,11 +64,41 @@ def render_tool_calls(tool_calls):
             st.json({"args": tc["args"], "result": tc["result"]})
 
 
-for msg in st.session_state.messages:
+def render_feedback(idx, msg):
+    # Logged into the SAME trace as the question that produced this answer
+    # (logfire.attach_context re-enters the "chat_message" span captured
+    # when the answer was generated, rather than starting a fresh one) -
+    # see "Monitoring" below for how this feeds the eval pipeline.
+    ctx = msg.get("logfire_context")
+    if ctx is None:
+        return
+    # tool_calls is logged as a JSON string, not a nested object - Logfire
+    # attributes are flat; a nested list of dicts would otherwise render as
+    # an opaque blob in the dashboard and isn't reliably query-able back out.
+    tool_calls_json = json.dumps(msg.get("tool_calls") or [], default=str)
+    col1, col2 = st.columns(2)
+    if col1.button("👍", key=f"upvote_{idx}"):
+        with logfire.attach_context(ctx):
+            logfire.info(
+                "user_feedback", feedback=1, question=msg["question"], answer=msg["content"],
+                tool_calls=tool_calls_json, household_id=household_id, is_real_data=is_real_data,
+            )
+        st.toast("Thanks for the feedback!", icon="👍")
+    if col2.button("👎", key=f"downvote_{idx}"):
+        with logfire.attach_context(ctx):
+            logfire.info(
+                "user_feedback", feedback=-1, question=msg["question"], answer=msg["content"],
+                tool_calls=tool_calls_json, household_id=household_id, is_real_data=is_real_data,
+            )
+        st.toast("Thanks for the feedback - this gets flagged for review.", icon="👎")
+
+
+for idx, msg in enumerate(st.session_state.messages):
     with st.chat_message(msg["role"]):
         render_answer(msg["content"])
         if msg["role"] == "assistant":
             render_tool_calls(msg.get("tool_calls"))
+            render_feedback(idx, msg)
 
 prompt = st.chat_input("e.g. Why were my expenses unusually high in September?")
 
@@ -76,10 +109,19 @@ if prompt:
 
     with st.chat_message("assistant"):
         with st.spinner("Thinking…"):
-            answer, tool_calls = run_agent_traced(prompt, household_id, is_real_data=is_real_data)
+            with logfire.span("chat_message", question=prompt):
+                logfire_context = logfire.get_context()
+                answer, tool_calls = run_agent_traced(prompt, household_id, is_real_data=is_real_data)
         render_answer(answer)
         render_tool_calls(tool_calls)
 
     st.session_state.messages.append(
-        {"role": "assistant", "content": answer, "tool_calls": tool_calls}
+        {
+            "role": "assistant",
+            "content": answer,
+            "tool_calls": tool_calls,
+            "question": prompt,
+            "logfire_context": logfire_context,
+        }
     )
+    st.rerun()  # re-render through the history loop above, so feedback buttons appear immediately

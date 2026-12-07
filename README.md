@@ -150,14 +150,52 @@ logged, specifically:
   `cost_usd`) fires once the agent produces its final answer.
 - A `blocked_by_injection_guardrail` warning fires whenever
   `detect_prompt_injection` rejects a question before it reaches the model.
+- A `user_feedback` log event (`feedback` = `1`/`-1`, `question`, `answer`,
+  `tool_calls`, `household_id`, `is_real_data`) fires whenever a 👍/👎
+  button under a chat answer is clicked (`views/chat.py`'s
+  `render_feedback`) - logged into the *same trace* as the question that
+  produced it, via `logfire.attach_context` on a context captured when the
+  answer was generated, so the feedback shows up nested under its own
+  question in the Live view, not as a disconnected event.
 
 To see any of this: sign up at logfire.pydantic.dev, create a project, and
 either put its write token in `.env`'s `LOGFIRE_TOKEN` or run
 `uv run logfire auth` locally. Either way, every run also prints a
 "Logfire project URL: ..." line straight to your terminal - open it to land
 in that project's Live view, where you can filter by span name
-(`agent_session`, `tool_call`, `session_cost`) to see exactly what any
-question actually did, with its real token counts and dollar cost.
+(`agent_session`, `tool_call`, `session_cost`, `user_feedback`) to see
+exactly what any question actually did, with its real token counts and
+dollar cost.
+
+#### From feedback logs to an eval dataset
+
+`evals/build_from_feedback.py` closes the loop: it queries Logfire
+directly for `user_feedback` events, turns them into a dataset in the same
+shape `evals/judge.py` already reads (`question`, `output`, `tool_calls`),
+and runs the judge on it - so a real 👎 click becomes a judged eval
+scenario with no hand-writing involved. Run it:
+
+    uv run python evals/build_from_feedback.py
+
+This needs `LOGFIRE_READ_TOKEN` - a **separate** key from `LOGFIRE_TOKEN`
+above, created with read/query capability (not "Send telemetry"), from the
+same Logfire project. **Privacy:** `build_dataset()` drops every
+`is_real_data=True` row before anything is written to disk - a real
+household's feedback is visible in the Logfire dashboard (where it
+belongs, alongside the rest of that household's traces) but never reaches
+`evals/results_from_feedback.json`, which is a git-tracked file; confirmed
+live by downvoting a demo-data answer and upvoting a real-data one in the
+same session, then checking the script's own "Skipped N real-household
+feedback event(s)" line and the output file's contents.
+
+**Verified end to end:** asked "How much did I pay for gas this quarter?"
+(demo data), downvoted the answer (a correct "no gas expenses found"
+response - a false-negative click, not a real bug, but exactly the kind of
+noisy signal this pipeline needs to survive), then ran the script. It
+pulled 1 feedback event, wrote 1 scenario to
+`evals/results_from_feedback.json`, and the judge labeled it `good` with
+a specific reasoning string citing the empty tool-call results - all
+automatic, no scenario hand-written and no human re-labeling step.
 
 ### Optional: run it locally with Ollama (free, no OpenAI API calls)
 
@@ -324,7 +362,7 @@ an empty database).
 `.github/workflows/tests.yml` runs the full test suite on every push to
 `main` and every pull request: a `pgvector/pgvector:pg17` Postgres service,
 schema + staging SQL applied, `db/seed_expenses.py` run, then
-`uv run python -m pytest -v` - the same 89 tests, nothing mocked, that run
+`uv run python -m pytest -v` - the same 94 tests, nothing mocked, that run
 locally.
 
 Required repository secret: **`OPENAI_API_KEY`** (Settings → Secrets and
@@ -391,7 +429,7 @@ they run in milliseconds and can't be flaky the way a live-model test can.
 
 ## Testing
 
-The suite is 89 tests, split between fast unit tests (no LLM calls, pure
+The suite is 94 tests, split between fast unit tests (no LLM calls, pure
 functions or the database only) and LLM-judge tests (live model calls,
 evaluating the agent's own behavior rather than asserting on an exact
 string).
@@ -430,10 +468,15 @@ database (counts restored, stable across repeated resets, never touches
 `real_expenses`, unlinks rather than FK-blocks on a referencing staged
 file). `tests/test_retrieval_eval.py` covers the Hit Rate/MRR metric
 functions used by the retrieval evaluation below, with synthetic data so
-it doesn't depend on the demo dataset's exact contents. `tests/test_agent.py`
-is the original smoke test: the agent must not hallucinate a dollar figure
-when asked about a category, like "entertainment", that doesn't exist in
-the data.
+it doesn't depend on the demo dataset's exact contents.
+`tests/test_build_from_feedback.py` covers `evals/build_from_feedback.py`'s
+`build_dataset()` - the privacy filter (real-household rows never make it
+into the dataset), deduplication, and label mapping - with synthetic rows,
+no live Logfire query involved (see "From feedback logs to an eval
+dataset" above for the live-verified end-to-end run).
+`tests/test_agent.py` is the original smoke test: the agent must not
+hallucinate a dollar figure when asked about a category, like
+"entertainment", that doesn't exist in the data.
 
 ### Testing against your own real bank statement
 
@@ -1016,10 +1059,10 @@ against it instead of the table's original, coarser one).
 |---|---|---|
 | Hand-crafted ground truth dataset instead of an LLM-generated one, documented | 2/2 | `evals/scenarios.csv`'s 52 questions were hand-designed, not LLM-generated - see "Evaluation (Week 6)" above. |
 | Manual evaluation against the ground truth dataset | 2/2 | `evals/label_review.csv`'s 52/52 good/bad labels, with reasoning for each, were assigned by hand via `evals/label_evals.py` - see "Evaluation (Week 6)" above. |
-| User feedback is collected and documented | 0/1 | **Not claimed.** No feedback widget anywhere in the UI (chat, dashboard) - nothing captures a thumbs-up/down or free-text reaction to an answer. |
-| Logs can be automatically turned into a ground-truth dataset for evaluation | 0/2 | **Not claimed.** Logfire collects session/tool-call/cost telemetry (see "Monitoring" above), but nothing reads it back out and turns it into eval scenarios - `evals/scenarios.csv` is hand-written, not log-derived, and there's no script querying Logfire's API for this. |
+| User feedback is collected and documented | 1/1 | 👍/👎 buttons under every chat answer (`views/chat.py`'s `render_feedback`), logged as a `user_feedback` Logfire event nested in the same trace as the question - see "Try the Agent" above. Verified live: both an upvote and a downvote, visible in `evals/results_from_feedback.json` once pulled. |
+| Logs can be automatically turned into a ground-truth dataset for evaluation | 2/2 | `evals/build_from_feedback.py` queries Logfire for `user_feedback` events and turns them into a judge-ready dataset, then runs `evals/judge.py` on it automatically - no hand-written scenario involved. Verified end to end: a real downvote became a judged scenario in one command. Real-household feedback is excluded by construction (`build_dataset()` drops `is_real_data=True` rows before anything is written to a tracked file) - verified live with one demo-data and one real-data feedback event in the same session. Pure-function coverage in `tests/test_build_from_feedback.py`. |
 
-**Bonus so far: 4/7** on the items scored against above.
+**Bonus so far: 7/7** on the items scored against above.
 
 ### Bonus items
 
@@ -1032,7 +1075,7 @@ this kind of project:
 |---|---|
 | UI | ✅ Streamlit (`app.py` + `pages/Dashboard.py` + `pages/Ingestion.py`) **and** a production-grade React frontend (`frontend/` + `api.py`) - TypeScript, shadcn/ui, TanStack Query/Table, Apache ECharts |
 | Docker | ✅ `Dockerfile` + `docker-compose.yml` - `db` (Postgres+pgvector), `api`, `app`, `frontend`, and a one-off `seed` service; verified end to end (built, started, seeded, queried `/chat` and `/dashboard`, loaded both Streamlit pages) |
-| CI/CD | ✅ `.github/workflows/tests.yml` - full 89-test suite against a real `pgvector/pgvector` Postgres service, on every push/PR; verified locally against a disposable Postgres container before committing |
+| CI/CD | ✅ `.github/workflows/tests.yml` - full 94-test suite against a real `pgvector/pgvector` Postgres service, on every push/PR; verified locally against a disposable Postgres container before committing |
 | Guardrails | ✅ `guardrails.py` - direct + indirect prompt-injection guards, code-level write verification, field validation, network-level access control (`api.py` middleware) - see "Guardrails" above |
 | Multi-household (multi-tenant) | ✅ Two isolated households, `household_id` required and code-bound (never LLM-controlled) through every tool - see "Multi-household support" above |
 | Real deployment | ❌ Not done - everything above runs locally/in CI, nothing is hosted publicly. The course material itself treats a live deployment as optional ("you don't have to keep it running until evaluation finishes... record a demo or include screenshots instead") |

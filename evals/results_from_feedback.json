@@ -1,0 +1,40 @@
+[
+  {
+    "question": "How much did I pay for gas this quarter?",
+    "category": "from_logs",
+    "type": "negative_feedback",
+    "output": "It looks like there are no recorded expenses for gas or fuel during the third quarter of 2026 (from July 1 to September 30). If you have specific merchants in mind or think there might be another category, let me know!",
+    "tool_calls": [
+      {
+        "name": "query_expenses",
+        "args": {
+          "filters": {
+            "merchant": "",
+            "category": "gas",
+            "date_from": "2026-07-01",
+            "date_to": "2026-09-30"
+          },
+          "group_by": "month",
+          "aggregate": "sum"
+        },
+        "result": []
+      },
+      {
+        "name": "query_expenses",
+        "args": {
+          "filters": {
+            "merchant": "",
+            "category": "fuel",
+            "date_from": "2026-07-01",
+            "date_to": "2026-09-30"
+          },
+          "group_by": "month",
+          "aggregate": "sum"
+        },
+        "result": []
+      }
+    ],
+    "trace_id": "01a250fa90bc18f86bca9e7065f8fb93",
+    "logged_at": "2026-12-07T14:49:03.094432Z"
+  }
+]
