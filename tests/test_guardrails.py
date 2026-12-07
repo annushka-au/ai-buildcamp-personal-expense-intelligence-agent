@@ -42,8 +42,23 @@ def test_other_tools_are_never_blocked():
         assert check_write_allowed(tool_name, tool_calls_trace=[]) is None
 
 
-def test_rejects_invalid_category():
-    result = validate_expense_fields("entertainment", 10.0)
+def test_accepts_a_new_category_not_in_the_starting_seven():
+    """Categories are discovered, not enumerated - a category outside the
+    starting 7 is accepted here (write_expense_record registers it in
+    category_dictionary before writing); only degenerate shapes are
+    rejected below."""
+    assert validate_expense_fields("entertainment", 10.0) is None
+
+
+def test_rejects_empty_category():
+    result = validate_expense_fields("", 10.0)
+
+    assert result is not None
+    assert result["error"] == "invalid_category"
+
+
+def test_rejects_category_longer_than_the_column_limit():
+    result = validate_expense_fields("a" * 21, 10.0)
 
     assert result is not None
     assert result["error"] == "invalid_category"

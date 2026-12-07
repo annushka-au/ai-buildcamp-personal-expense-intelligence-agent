@@ -15,10 +15,7 @@ import ipaddress
 import os
 import re
 
-VALID_CATEGORIES = {
-    "groceries", "utilities", "transport", "dining",
-    "household", "health", "subscriptions",
-}
+MAX_CATEGORY_LENGTH = 20  # matches db/schema.sql's category VARCHAR(20)
 
 # Deliberately simple and over-inclusive: a plain substring/regex check on
 # common jailbreak/override phrasing. This is a basic first layer, not a
@@ -119,15 +116,25 @@ def check_write_allowed(tool_name, tool_calls_trace):
 def validate_expense_fields(category, total):
     """Returns None if the fields are valid, or an error dict otherwise.
 
-    Mirrors db/schema.sql's own CHECK constraints (category enum, total
-    >= 0) so a bad value is rejected cleanly here - as a tool result the
-    model can read and react to - instead of surfacing as a raw
-    psycopg.errors.CheckViolation that would crash the whole agent turn.
+    category is deliberately not checked against a fixed list - categories
+    are discovered, not enumerated: write_expense_record registers a new
+    one in db/schema.sql's category_dictionary (ON CONFLICT DO NOTHING)
+    before writing a row that uses it, rather than forcing a real
+    transaction that doesn't fit any of the starting 7 into the nearest
+    wrong one. Only basic shape is validated here - a bad value would
+    otherwise surface as a raw psycopg error (empty string, or too long
+    for the category VARCHAR(20) column) instead of a tool result the
+    model can read and react to.
     """
-    if category not in VALID_CATEGORIES:
+    if not isinstance(category, str) or not category.strip():
         return {
             "error": "invalid_category",
-            "reason": f"'{category}' is not one of {sorted(VALID_CATEGORIES)}.",
+            "reason": "category must be a non-empty string.",
+        }
+    if len(category) > MAX_CATEGORY_LENGTH:
+        return {
+            "error": "invalid_category",
+            "reason": f"category must be {MAX_CATEGORY_LENGTH} characters or fewer, got {len(category)}.",
         }
     if total < 0:
         return {

@@ -35,6 +35,12 @@ from stage_scanner import scan_all_stage_folders
 
 logger = logging.getLogger(__name__)
 
+# A starting point, not a fixed list - categories are discovered, not
+# enumerated (see agent.py's write_expense_record, which registers a new
+# one in db/schema.sql's category_dictionary the moment a transaction
+# doesn't fit any existing one). No `enum` on the schema below, on
+# purpose - an enum would force every transaction into the nearest wrong
+# category instead of letting a genuinely new one through.
 CATEGORIES = [
     "groceries", "utilities", "transport", "dining",
     "household", "health", "subscriptions",
@@ -44,7 +50,7 @@ MERCHANT_CATEGORY_SCHEMA = {
     "type": "object",
     "properties": {
         "merchant": {"type": "string"},
-        "category": {"type": "string", "enum": CATEGORIES},
+        "category": {"type": "string"},
     },
     "required": ["merchant", "category"],
     "additionalProperties": False,
@@ -73,7 +79,11 @@ cloud_client = OpenAI(**_cloud_client_kwargs)
 MERCHANT_CATEGORY_INSTRUCTIONS = (
     "Extract a clean merchant name and a category from a raw bank/card "
     "statement line. Strip transaction codes, store numbers, and "
-    "city/state codes from the merchant name."
+    "city/state codes from the merchant name. Prefer one of these "
+    f"existing categories if it genuinely fits: {', '.join(CATEGORIES)}. "
+    "If none of them fit, invent a short, clear, lowercase category name "
+    "instead of forcing a bad fit - a new category is fine and will be "
+    "added automatically."
 )
 
 

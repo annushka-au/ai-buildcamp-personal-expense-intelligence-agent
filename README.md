@@ -246,7 +246,7 @@ an empty database).
 `.github/workflows/tests.yml` runs the full test suite on every push to
 `main` and every pull request: a `pgvector/pgvector:pg17` Postgres service,
 schema + staging SQL applied, `db/seed_expenses.py` run, then
-`uv run python -m pytest -v` - the same 78 tests, nothing mocked, that run
+`uv run python -m pytest -v` - the same 80 tests, nothing mocked, that run
 locally.
 
 Required repository secret: **`OPENAI_API_KEY`** (Settings → Secrets and
@@ -521,11 +521,13 @@ embeddings) fused with Postgres full-text search, replacing the earlier
 
 This creates `expenses`, with the same six fields as `data/expenses.json`
 (`id`, `date`, `merchant`, `category`, `description`, `total`) plus
-`source_type`, `embedding`, and `household_id`, a `CHECK` constraint
-restricting `category` to the project's seven real categories, proper
-types (`DATE`, `NUMERIC` for money - not a float), and indexes on `date`,
-`category`, `merchant`, `household_id`, and `embedding` (HNSW, cosine) -
-the exact fields `query_expenses` and `search_expenses` actually use. It
+`source_type`, `embedding`, and `household_id`, a foreign key on
+`category` into `category_dictionary` (seeded with the project's 7
+starting categories, but **not** a fixed closed set - see "Categories are
+discovered, not enumerated" below), proper types (`DATE`, `NUMERIC` for
+money - not a float), and indexes on `date`, `category`, `merchant`,
+`household_id`, and `embedding` (HNSW, cosine) - the exact fields
+`query_expenses` and `search_expenses` actually use. It
 also creates `households` (`id`, `name`), seeded with `household-1` and
 `household-2` - see "Multi-household support" above - and `budgets`
 (`household_id`, `category`, `monthly_amount`), one monthly target per
@@ -540,6 +542,21 @@ never comparable to or mixed with the seeded synthetic/demo dataset. See
 Connection details (host/port/credentials) are intentionally not covered
 here or committed anywhere in this repo - keep those in your own local
 `.env`, following the same pattern as `OPENAI_API_KEY` and `LOGFIRE_TOKEN`.
+
+**Categories are discovered, not enumerated.** `category_dictionary`
+(same lookup-table pattern as `source_type_dictionary` above) starts
+seeded with 7 categories - `dining`, `groceries`, `health`, `household`,
+`subscriptions`, `transport`, `utilities` - and `expenses`/
+`real_expenses`/`budgets` all have a foreign key on `category` into it,
+not a fixed `CHECK (category IN (...))` list. `infer_merchant_and_category`
+(`ingest.py`) and the chat agent's own document-extraction reasoning are
+both told to prefer one of the 7 when it genuinely fits, but are free to
+invent a short, lowercase new one when none do - `write_expense_record`
+registers it in `category_dictionary` (`ON CONFLICT DO NOTHING`) *before*
+the row that uses it, rather than forcing a real household's spending
+into the nearest wrong bucket. Confirmed live: a transaction categorized
+`"crafts"` got registered as `sort_order=8` and written successfully,
+with no schema change.
 
 ### Ingestion staging (`data/stage/`) and `ingest.py`
 
@@ -696,7 +713,7 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 |---|---|---|
 | Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
 | Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
-| Testing | 4/4 | 78 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
+| Testing | 4/4 | 80 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
 | Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |

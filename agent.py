@@ -460,7 +460,14 @@ def write_expense_record(
     never leaves localhost) into real_expenses' vector(768) column;
     synthetic/demo data is embedded via OpenAI (embed_text) into
     expenses' vector(1536) column, exactly as before this parameter
-    existed."""
+    existed.
+
+    category is discovered, not enumerated: db/schema.sql's
+    category_dictionary starts with 7 categories, but category is a FK
+    into it, not a fixed CHECK list - a category this household hasn't
+    used before is registered here (ON CONFLICT DO NOTHING) before the
+    INSERT below, which would otherwise fail that FK."""
+    category = category.strip().lower()
     invalid = validate_expense_fields(category, total)
     if invalid:
         return invalid
@@ -470,6 +477,14 @@ def write_expense_record(
     embedding = embed_text_local(text) if is_real_data else embed_text(openai_client, text)
 
     with db_connection.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO category_dictionary (code, label, description, sort_order)
+            VALUES (%s, %s, %s, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM category_dictionary))
+            ON CONFLICT (code) DO NOTHING
+            """,
+            (category, category.capitalize(), f"Auto-discovered category: {category}."),
+        )
         cur.execute(f"SELECT COUNT(*) FROM {table} WHERE id = %s", (id,))
         if cur.fetchone()[0]:
             cur.execute(f"SELECT COUNT(*) FROM {table} WHERE household_id = %s", (household_id,))
@@ -665,10 +680,13 @@ Tool selection rules - follow these exactly:
   analysed.
 - When processing an uploaded document: read it with `read_uploaded_document`,
   then do the field extraction yourself as part of your reasoning - identify
-  the merchant, date (YYYY-MM-DD), category (one of: groceries, utilities,
-  transport, dining, household, health, subscriptions), a short description,
-  and the total. Do NOT call a separate tool to do the extraction - that is
-  your job as the model.
+  the merchant, date (YYYY-MM-DD), category, a short description, and the
+  total. Prefer one of these existing categories if it genuinely fits:
+  groceries, utilities, transport, dining, household, health,
+  subscriptions - but if none of them do, use a short, clear, lowercase
+  category name instead of forcing a bad fit; a new category is fine and
+  gets added automatically. Do NOT call a separate tool to do the
+  extraction - that is your job as the model.
 - Before writing a newly extracted expense, call `check_duplicate_expense`
   with the merchant, date, and total. Only call `write_expense_record` if it
   is not a duplicate; if it is, tell the user instead of writing it again.

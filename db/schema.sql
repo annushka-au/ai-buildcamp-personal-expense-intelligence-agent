@@ -145,3 +145,50 @@ CREATE INDEX IF NOT EXISTS idx_real_expenses_merchant  ON real_expenses (merchan
 CREATE INDEX IF NOT EXISTS idx_real_expenses_household ON real_expenses (household_id);
 CREATE INDEX IF NOT EXISTS idx_real_expenses_embedding ON real_expenses
     USING hnsw (embedding vector_cosine_ops);
+
+-- ---------------------------------------------------------------------
+-- category_dictionary: categories are discovered, not a fixed closed
+-- set - the 7 below are the starting point (and still what the LLM is
+-- told to prefer when one genuinely fits), but write_expense_record
+-- registers a new one here (ON CONFLICT DO NOTHING) *before* inserting
+-- a row that uses it, the moment a real transaction doesn't fit any
+-- existing category. Same reasoning as source_type_dictionary above: a
+-- CHECK (category IN (...)) can only ever shrink or grow via a schema
+-- migration; a dictionary table grows with a plain INSERT, from code,
+-- at write time.
+-- ---------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS category_dictionary (
+    code        TEXT PRIMARY KEY,
+    label       TEXT NOT NULL,
+    description TEXT NOT NULL,
+    sort_order  SMALLINT NOT NULL
+);
+
+INSERT INTO category_dictionary (code, label, description, sort_order) VALUES
+    ('dining',        'Dining',        'Restaurants, cafes, takeaway.', 1),
+    ('groceries',     'Groceries',     'Supermarkets and grocery stores.', 2),
+    ('health',        'Health',        'Medical, pharmacy, fitness.', 3),
+    ('household',     'Household',     'Home goods, furniture, repairs.', 4),
+    ('subscriptions', 'Subscriptions', 'Recurring digital/media services.', 5),
+    ('transport',     'Transport',     'Fuel, public transport, rideshare.', 6),
+    ('utilities',     'Utilities',     'Electricity, gas, water, internet, phone.', 7)
+ON CONFLICT (code) DO NOTHING;
+
+-- Replaces the CHECK (category IN (...)) on each table (set at table
+-- creation above, for a fresh install) with a FK into the dictionary -
+-- drop-then-add makes this safe to re-run.
+ALTER TABLE expenses DROP CONSTRAINT IF EXISTS expenses_category_check;
+ALTER TABLE expenses DROP CONSTRAINT IF EXISTS expenses_category_fkey;
+ALTER TABLE expenses ADD CONSTRAINT expenses_category_fkey
+    FOREIGN KEY (category) REFERENCES category_dictionary(code);
+
+ALTER TABLE real_expenses DROP CONSTRAINT IF EXISTS real_expenses_category_check;
+ALTER TABLE real_expenses DROP CONSTRAINT IF EXISTS real_expenses_category_fkey;
+ALTER TABLE real_expenses ADD CONSTRAINT real_expenses_category_fkey
+    FOREIGN KEY (category) REFERENCES category_dictionary(code);
+
+ALTER TABLE budgets DROP CONSTRAINT IF EXISTS budgets_category_check;
+ALTER TABLE budgets DROP CONSTRAINT IF EXISTS budgets_category_fkey;
+ALTER TABLE budgets ADD CONSTRAINT budgets_category_fkey
+    FOREIGN KEY (category) REFERENCES category_dictionary(code);
