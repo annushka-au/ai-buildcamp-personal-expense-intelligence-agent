@@ -15,21 +15,17 @@ checking it got processed never requires the command line.
 import pandas as pd
 import streamlit as st
 
-from agent import list_households
 from db.clear_database import TABLES, clear_database
 from ingest import list_staged_files, run_ingestion
 
-st.title("📥 Ingestion Monitor")
+st.title("Imports")
 st.caption(
     "Audit trail for files dropped into data/stage/ - arrival, processing time, "
     "result, and which table the data was written to."
 )
 
-households = list_households()
-selected_household = st.selectbox(
-    "Household", households, format_func=lambda h: h["name"], key="household"
-)
-household_id = selected_household["id"]
+# Household is picked once in app.py's shared header, not duplicated here.
+household_id = st.session_state["household"]["id"]
 
 st.info(
     "Drop a real bank CSV into **data/stage/bank_statements/real/** (always "
@@ -79,11 +75,13 @@ else:
     ])
 
     def _highlight_result(row):
+        # Translucent over the dark "Control Room" surface, same hues as
+        # app.py's status pills (good/info/accent/critical).
         color = {
-            "✅ Success": "background-color: #e3f7e3",
-            "🔁 Duplicate": "background-color: #eef2f7",
-            "⚠️ Needs review": "background-color: #fff3cd",
-            "❌ Failed": "background-color: #fde2e2",
+            "✅ Success": "background-color: rgba(95,174,122,0.18)",
+            "🔁 Duplicate": "background-color: rgba(91,141,239,0.15)",
+            "⚠️ Needs review": "background-color: rgba(217,164,65,0.18)",
+            "❌ Failed": "background-color: rgba(226,87,76,0.18)",
         }.get(row["Result"], "")
         return [color] * len(row)
 

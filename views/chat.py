@@ -1,8 +1,12 @@
 """
-The Chat page - one of three top-nav destinations defined in app.py's
+The Ask page - one of three top-nav destinations defined in app.py's
 st.navigation(position="top") router (the others are pages/Dashboard.py
 and pages/Ingestion.py). Moved out of app.py so app.py can be a thin
 router with no sidebar.
+
+The household and data-source choice is rendered once, in app.py's shared
+header (not duplicated here) - this page reads household_id/is_real_data
+from st.session_state, same as Dashboard.py and Ingestion.py do.
 
 Lets you type a question, see the agent's answer, and expand a panel
 showing which tools were called (name, arguments, result) for that
@@ -15,30 +19,16 @@ dashboard - no extra monitoring wiring needed here.
 
 import streamlit as st
 
-from agent import list_households, run_agent_traced
+from agent import run_agent_traced
 
-st.title("💬 Chat")
-st.caption("Ask about your spending. Every question is traced in Logfire.")
+household_id = st.session_state["household"]["id"]
+is_real_data = st.session_state["data_source"] == "Real data"
 
-col1, col2 = st.columns([2, 1])
-with col1:
-    households = list_households()
-    selected_household = st.selectbox(
-        "Household", households, format_func=lambda h: h["name"], key="household"
-    )
-    household_id = selected_household["id"]
-with col2:
-    # Same session_state key as pages/Dashboard.py's picker, so a choice
-    # made on either page is remembered when you switch between them.
-    data_source = st.radio(
-        "Data source", ["Demo data", "Real data"], key="data_source", horizontal=True,
-    )
-    is_real_data = data_source == "Real data"
-
-if is_real_data:
-    st.warning("🔴 **REAL DATA** - this household's actual spending, answered locally (never a paid LLM).")
-else:
-    st.info("🟢 **DEMO DATA** - the seeded synthetic dataset, for testing/presentation.")
+st.title("Ask")
+st.caption(
+    "Ask about your spending in plain language. Every question is traced in Logfire."
+    + (" Answered locally - never a paid LLM." if is_real_data else " Answered over the demo dataset.")
+)
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
