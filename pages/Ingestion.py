@@ -43,11 +43,19 @@ if st.button("▶ Run ingestion now", type="primary"):
         run_ingestion(household_id)
     st.rerun()
 
-rows = list_staged_files(household_id, is_real_data=is_real_data)
+@st.fragment(run_every="5s")
+def render_staged_files(household_id, is_real_data):
+    """Re-polls and redraws just this table every 5s, independent of the
+    rest of the page - so a file the watcher (or a manual `Run ingestion
+    now` click) is actively working through shows its status/Written-at
+    updating live, without anyone hitting browser refresh. Same native
+    st.fragment(run_every=...) mechanism as Overview.py's dashboard."""
+    rows = list_staged_files(household_id, is_real_data=is_real_data)
 
-if not rows:
-    st.info("No files have been staged for this household yet.")
-else:
+    if not rows:
+        st.info("No files have been staged for this household yet.")
+        return
+
     RESULT_BADGE = {
         "success": "✅ Success",
         "duplicate": "🔁 Duplicate",
@@ -100,6 +108,9 @@ else:
             "currently working on them, or a previous run was interrupted "
             "mid-file. Re-run ingestion to retry, or check logs if this persists."
         )
+
+
+render_staged_files(household_id, is_real_data)
 
 st.divider()
 with st.expander("🗑️ Danger zone: clear the database"):

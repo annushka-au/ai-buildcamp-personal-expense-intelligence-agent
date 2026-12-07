@@ -77,69 +77,80 @@ with st.expander("➕ Add transaction manually", expanded=False):
                 else:
                     st.error(result.get("reason", "Could not add this transaction."))
 
-by_month = query_expenses(household_id, group_by="month", aggregate="sum", is_real_data=is_real_data)
-all_months = sorted(m["group"] for m in by_month)
-period_label = f"Period: {all_months[0]} to {all_months[-1]}" if all_months else "No data yet"
-by_category = query_expenses(household_id, group_by="category", aggregate="sum", is_real_data=is_real_data)
+@st.fragment(run_every="10s")
+def render_dashboard(household_id, is_real_data):
+    """Re-runs on its own every 10s, independent of the rest of the page
+    (the manual-entry form above keeps whatever the user is mid-typing) -
+    so the KPIs/charts/tables reflect new data (e.g. the ingestion watcher
+    writing real_expenses rows in the background) without anyone having
+    to hit browser refresh. st.fragment(run_every=...) is the native
+    Streamlit mechanism for this, not a hand-rolled polling loop."""
+    by_month = query_expenses(household_id, group_by="month", aggregate="sum", is_real_data=is_real_data)
+    all_months = sorted(m["group"] for m in by_month)
+    period_label = f"Period: {all_months[0]} to {all_months[-1]}" if all_months else "No data yet"
+    by_category = query_expenses(household_id, group_by="category", aggregate="sum", is_real_data=is_real_data)
 
-# KPI row - the handful of headline numbers a reader wants before
-# drilling into any one chart (dataviz skill: "a handful of headline
-# numbers -> a KPI row of stat tiles", not buried in a table).
-if by_month:
-    total_count = query_expenses(household_id, aggregate="count", is_real_data=is_real_data)[0]["value"]
-    total_spend = sum(m["value"] for m in by_month)
-    this_month = max(all_months)
-    this_month_spend = next((m["value"] for m in by_month if m["group"] == this_month), 0)
-    top_category = max(by_category, key=lambda c: c["value"])["group"] if by_category else "-"
-
-    kpi1, kpi2, kpi3, kpi4 = st.columns(4)
-    kpi1.metric("Total spend", f"${total_spend:,.2f}")
-    kpi2.metric(f"This month ({this_month})", f"${this_month_spend:,.2f}")
-    kpi3.metric("Transactions", f"{total_count:,}")
-    kpi4.metric("Top category", top_category.capitalize())
-
-with st.expander("Spend by category", expanded=True):
-    st.caption(period_label)
-    if by_category:
-        cat_df = pd.DataFrame(by_category).rename(columns={"group": "Category", "value": "Total"})
-        cat_df = cat_df.sort_values("Total", ascending=False)
-        cat_df["% of total"] = (cat_df["Total"] / cat_df["Total"].sum() * 100).round(1)
-
-        col_chart, col_table = st.columns([1, 1])
-        with col_chart:
-            render_pie(st, px, cat_df, "Category", "Total")
-        with col_table:
-            st.dataframe(
-                cat_df.style.format({"Total": "${:.2f}", "% of total": "{:.1f}%"}),
-                hide_index=True,
-            )
-
-        # Search by category - pick one, see every matching transaction
-        # (not scoped to a single month).
-        category_options = ["All categories"] + list(cat_df["Category"])
-        selected_category = st.selectbox("Search by category", category_options, key="category_search")
-        if selected_category != "All categories":
-            category_transactions = query_expenses(
-                household_id, filters={"category": selected_category}, is_real_data=is_real_data,
-            )
-            st.caption(f"{len(category_transactions)} transaction(s) in '{selected_category}'")
-            if category_transactions:
-                cat_txn_df = pd.DataFrame(category_transactions)[
-                    ["date", "merchant", "description", "total", "account", "is_transfer"]
-                ].rename(columns=lambda c: c.capitalize())
-                st.dataframe(cat_txn_df, hide_index=True)
-                st.download_button(
-                    "⬇ Export CSV", cat_txn_df.to_csv(index=False),
-                    file_name=f"transactions-{selected_category}.csv", mime="text/csv",
-                    key="export_category_search",
-                )
-    else:
-        st.info("No expense records yet.")
-
-with st.expander("Spend by month", expanded=True):
-    st.caption(period_label)
+    # KPI row - the handful of headline numbers a reader wants before
+    # drilling into any one chart (dataviz skill: "a handful of headline
+    # numbers -> a KPI row of stat tiles", not buried in a table).
     if by_month:
-        df = pd.DataFrame(by_month).set_index("group")
-        st.line_chart(df["value"])
-    else:
-        st.info("No expense records yet.")
+        total_count = query_expenses(household_id, aggregate="count", is_real_data=is_real_data)[0]["value"]
+        total_spend = sum(m["value"] for m in by_month)
+        this_month = max(all_months)
+        this_month_spend = next((m["value"] for m in by_month if m["group"] == this_month), 0)
+        top_category = max(by_category, key=lambda c: c["value"])["group"] if by_category else "-"
+
+        kpi1, kpi2, kpi3, kpi4 = st.columns(4)
+        kpi1.metric("Total spend", f"${total_spend:,.2f}")
+        kpi2.metric(f"This month ({this_month})", f"${this_month_spend:,.2f}")
+        kpi3.metric("Transactions", f"{total_count:,}")
+        kpi4.metric("Top category", top_category.capitalize())
+
+    with st.expander("Spend by category", expanded=True):
+        st.caption(period_label)
+        if by_category:
+            cat_df = pd.DataFrame(by_category).rename(columns={"group": "Category", "value": "Total"})
+            cat_df = cat_df.sort_values("Total", ascending=False)
+            cat_df["% of total"] = (cat_df["Total"] / cat_df["Total"].sum() * 100).round(1)
+
+            col_chart, col_table = st.columns([1, 1])
+            with col_chart:
+                render_pie(st, px, cat_df, "Category", "Total")
+            with col_table:
+                st.dataframe(
+                    cat_df.style.format({"Total": "${:.2f}", "% of total": "{:.1f}%"}),
+                    hide_index=True,
+                )
+
+            # Search by category - pick one, see every matching transaction
+            # (not scoped to a single month).
+            category_options = ["All categories"] + list(cat_df["Category"])
+            selected_category = st.selectbox("Search by category", category_options, key="category_search")
+            if selected_category != "All categories":
+                category_transactions = query_expenses(
+                    household_id, filters={"category": selected_category}, is_real_data=is_real_data,
+                )
+                st.caption(f"{len(category_transactions)} transaction(s) in '{selected_category}'")
+                if category_transactions:
+                    cat_txn_df = pd.DataFrame(category_transactions)[
+                        ["date", "merchant", "description", "total", "account", "is_transfer"]
+                    ].rename(columns=lambda c: c.capitalize())
+                    st.dataframe(cat_txn_df, hide_index=True)
+                    st.download_button(
+                        "⬇ Export CSV", cat_txn_df.to_csv(index=False),
+                        file_name=f"transactions-{selected_category}.csv", mime="text/csv",
+                        key="export_category_search",
+                    )
+        else:
+            st.info("No expense records yet.")
+
+    with st.expander("Spend by month", expanded=True):
+        st.caption(period_label)
+        if by_month:
+            df = pd.DataFrame(by_month).set_index("group")
+            st.line_chart(df["value"])
+        else:
+            st.info("No expense records yet.")
+
+
+render_dashboard(household_id, is_real_data)

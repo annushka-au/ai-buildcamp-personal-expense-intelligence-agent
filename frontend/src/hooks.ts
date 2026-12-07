@@ -14,6 +14,12 @@ export function useDashboard(householdId: string | undefined, isRealData: boolea
     queryKey: ["dashboard", householdId, isRealData],
     queryFn: () => fetchDashboard(householdId as string, isRealData),
     enabled: Boolean(householdId),
+    // Polls on its own every 10s - e.g. the ingestion watcher writing new
+    // rows in the background - so the dashboard reflects new data without
+    // anyone hitting browser refresh. Only while the tab is actually
+    // visible/focused (TanStack Query's default), not wasting requests on
+    // a backgrounded tab.
+    refetchInterval: 10_000,
   })
 }
 
