@@ -385,12 +385,20 @@ def find_recurring_charges(
             )
         documents = [_row_to_record(r) for r in cur.fetchall()]
 
+    # Grouped by a normalized key (stripped, lowercased), not the raw
+    # merchant string - confirmed live against a real export: "example health fund
+    # australia" and "EXAMPLE HEALTH FUND" are the same real-world merchant
+    # (inconsistent casing straight from LLM extraction across different
+    # transactions) but counted as two separate recurring charges under
+    # exact-string grouping, splitting one clear pattern into two
+    # confusing ones.
     by_merchant = {}
     for r in documents:
-        by_merchant.setdefault(r["merchant"], []).append(r)
+        key = r["merchant"].strip().lower()
+        by_merchant.setdefault(key, []).append(r)
 
     results = []
-    for merchant, txns in by_merchant.items():
+    for txns in by_merchant.values():
         if len(txns) < min_occurrences:
             continue
         avg = sum(t["total"] for t in txns) / len(txns)
@@ -402,7 +410,10 @@ def find_recurring_charges(
         if len(close) < min_occurrences:
             continue
         results.append({
-            "merchant": merchant,
+            # Display casing from the earliest matching transaction, not
+            # the normalized grouping key - "Example Health Fund" reads better
+            # than "example health fund".
+            "merchant": close[0]["merchant"],
             "category": close[0]["category"],
             "occurrences": [{"date": t["date"], "total": t["total"]} for t in close],
             "avg_amount": round(sum(t["total"] for t in close) / len(close), 2),

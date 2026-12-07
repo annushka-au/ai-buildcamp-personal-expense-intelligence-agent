@@ -156,7 +156,33 @@ with st.expander("Anomalies", expanded=True):
 with st.expander("Recurring charges", expanded=True):
     recurring = find_recurring_charges(household_id, is_real_data=is_real_data)
     if recurring:
-        table = [
+        by_category_totals = {}
+        for r in recurring:
+            by_category_totals[r["category"]] = by_category_totals.get(r["category"], 0) + r["total_amount"]
+        category_order = sorted(by_category_totals, key=by_category_totals.get, reverse=True)
+
+        st.bar_chart(pd.Series(by_category_totals).reindex(category_order))
+
+        # Grouped by category (highest total first), not one flat table -
+        # "which category has recurring charges" is the actual question
+        # ("utilities, subscriptions, insurance, health, everything else"),
+        # not just a list of merchants.
+        for cat in category_order:
+            cat_rows = [r for r in recurring if r["category"] == cat]
+            cat_total = by_category_totals[cat]
+            st.markdown(f"**{cat.capitalize()}** - ${cat_total:,.2f} total")
+            cat_df = pd.DataFrame([
+                {
+                    "Merchant": r["merchant"],
+                    "Occurrences": len(r["occurrences"]),
+                    "Avg amount": r["avg_amount"],
+                    "Total": r["total_amount"],
+                }
+                for r in cat_rows
+            ])
+            st.dataframe(cat_df, hide_index=True)
+
+        full_table = pd.DataFrame([
             {
                 "Merchant": r["merchant"],
                 "Category": r["category"],
@@ -165,11 +191,9 @@ with st.expander("Recurring charges", expanded=True):
                 "Total": r["total_amount"],
             }
             for r in recurring
-        ]
-        recurring_df = pd.DataFrame(table)
-        st.dataframe(recurring_df, hide_index=True)
+        ])
         st.download_button(
-            "⬇ Export CSV", recurring_df.to_csv(index=False), file_name="recurring-charges.csv",
+            "⬇ Export CSV", full_table.to_csv(index=False), file_name="recurring-charges.csv",
             mime="text/csv", key="export_recurring",
         )
     else:

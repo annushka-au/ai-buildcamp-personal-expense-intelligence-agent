@@ -215,3 +215,37 @@ def test_is_transfer_is_visible_in_the_ledger_but_excluded_from_calculations(mon
     finally:
         with db_connection.cursor() as cur:
             cur.execute("DELETE FROM real_expenses WHERE id IN (%s, %s)", (normal_id, transfer_id))
+
+
+def test_find_recurring_charges_merges_inconsistent_merchant_casing(monkeypatch):
+    """Confirmed live against a real export: "example health fund" and "EXAMPLE HEALTH FUND
+    AUSTRALIA" are the same real-world merchant (inconsistent casing from
+    LLM extraction across different transactions) but were counted as
+    two separate recurring charges under exact-string grouping - one
+    clear pattern split into two confusing ones."""
+    monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
+
+    # A unique suffix, not a fixed real-looking name - this household's
+    # real_expenses may already contain real transactions for a genuine
+    # merchant like "example health fund", which would otherwise collide with
+    # this test's own count.
+    base_name = f"CasingTest {uuid.uuid4().hex[:8]}"
+    ids = []
+    for i, (merchant, amount) in enumerate([
+        (base_name.lower(), 100.0), (base_name.upper(), 101.0), (base_name.title(), 99.5),
+    ]):
+        expense_id = f"test-casing-{uuid.uuid4().hex[:8]}"
+        ids.append(expense_id)
+        write_expense_record(
+            HOUSEHOLD, expense_id, f"2026-09-0{i + 1}", merchant, "health",
+            "insurance premium", amount, source_type="bank_statement", is_real_data=True,
+        )
+
+    try:
+        recurring = find_recurring_charges(HOUSEHOLD, is_real_data=True)
+        matches = [r for r in recurring if r["merchant"].strip().lower() == base_name.lower()]
+        assert len(matches) == 1
+        assert len(matches[0]["occurrences"]) == 3
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute("DELETE FROM real_expenses WHERE id = ANY(%s)", (ids,))
