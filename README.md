@@ -129,26 +129,37 @@ decided by which stage-folder (`real/` vs `synthetic/`) a file arrived in.
 
 ## Setup
 
+The complete path from a fresh clone to a running app:
+
 1. Install uv if you don't have it yet: https://docs.astral.sh/uv/getting-started/installation/
 
 2. Clone this repository (or download the zip and extract it).
 
-3. Create a `.env` file from the template and add your API keys:
+3. Create a `.env` file from the template:
 
        cp .env.example .env
-
-   You need `OPENAI_API_KEY`, and `LOGFIRE_TOKEN` (a Logfire project's
-   write token, "Send telemetry" capability) - `agent.py` calls
-   `logfire.configure()` unconditionally, so it won't start without one
-   (or without running `uv run logfire auth` locally instead).
 
 4. Install dependencies:
 
        uv sync
 
-5. Start Jupyter:
+5. Set up PostgreSQL + pgvector and seed the demo data - follow
+   **"Database (PostgreSQL + pgvector)" below, steps 1-8**, then come back
+   here. This is not optional - the app has no in-memory fallback, so
+   skipping straight to step 6 below gets a connection error, not a
+   degraded demo.
 
-       uv run jupyter notebook
+6. Fill in `.env`'s remaining variables: `OPENAI_API_KEY`, `LOGFIRE_TOKEN`
+   (a Logfire project's write token, "Send telemetry" capability -
+   `agent.py` calls `logfire.configure()` unconditionally, so it won't
+   start without one, or without running `uv run logfire auth` locally
+   instead), and `DATABASE_URL` (set in step 5 above).
+
+7. Run it - see "Try the Agent" right below.
+
+(Optional: the original Week 1/2 prototyping notebooks this code was
+extracted from are still here and still run - see "Notebooks" below. They
+aren't needed to run the actual app.)
 
 ## Try the Agent
 
@@ -1101,14 +1112,16 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 | Testing | 2/2 | Both kinds, both documented under "Testing" above: 89 fast **unit tests** across `tests/` (bank-statement parsing, stage scanning, ingestion orchestration, guardrails, multi-household isolation, dashboard color helpers, demo-data reset, retrieval metrics, email notifications) runnable with one command, `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"); plus a live **LLM-judge test** (`tests/judge.py`'s `assert_criteria`, exercised by `tests/test_judge.py`) that asks a judge model to grade the agent's real answer and tool-call trace against natural-language criteria, documented with the exact command (`uv run pytest -v -s tests/test_judge.py`), its actual passing output, and the fact that it always runs against OpenAI (`gpt-4o-mini` is hardcoded in the judge, not switched by `LLM_PROVIDER`). A session-scoped `conftest.py` fixture self-seeds the demo dataset if the table is empty, so the suite needs no manual setup on a fresh database. |
 | Evaluation | 3/3 | LLM-based evaluation against a ground-truth dataset (`evals/scenarios.csv`'s 52 hand-designed questions, manually labeled good/bad in `evals/label_review.csv`, graded by an LLM judge in `evals/judge.py`), AND genuinely used to tune the agent for this submission - not just run once. Re-running the suite against the current (upload-free, Postgres-backed) agent surfaced a real bug the judge caught in the project's own flagship scenario: a cross-transaction date hallucination (the Bunnings washing machine purchase shown as September 21, borrowed from a different same-category transaction that really happened then, instead of its own September 14). Fixed with a new field-matching rule in `AGENT_INSTRUCTIONS`, verified with 3 manual re-runs plus a full 52-scenario re-run (41 good / 11 bad, that scenario now judges good, the false positive it caused gone). A separate judge-prompt tuning attempt is reported with an honestly mixed result (2 regressions vs. 1 gain) rather than hidden - see "Evaluation (Week 6)" above for the full before/after. |
 | Monitoring | 2/2 | Logs are collected (Logfire: auto-instrumented OpenAI calls, an `agent_session` span per question, a nested `tool_call` span per tool dispatch, a `session_cost` event with real token counts and USD cost, a `blocked_by_injection_guardrail` warning) and displayed in a real dashboard (Logfire's hosted Live view) - "Try the Agent" above spells out what's logged and exactly how to sign up and open your project's dashboard (the terminal prints a direct "Logfire project URL" every run). |
-| Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
+| Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable, and both demo datasets (`data/expenses.json`, `data/expenses_household_2.json`) are committed and seedable. **Found and fixed re-checking this criterion:** "Setup" previously ended at `uv run jupyter notebook` with no mention of Postgres/`DATABASE_URL` at all, while "Try the Agent" right after it jumped straight to `streamlit run app.py` - a reader following it top to bottom would hit a connection error with no idea why, since the real required database steps were ~560 lines further down. Rewrote "Setup" into one complete, correctly-ordered path (uv → clone → `.env` → `uv sync` → Database setup, steps 1-8 → fill in remaining `.env` vars → run) and moved the notebook mention to an optional aside, not the final numbered step. |
 | Code organization | 2/2 | A real Python project (two original notebooks remain only as the documented starting point - see "Notebooks"), organized by responsibility into independently-importable, independently-tested modules - see the new "Code organization" section near the top, with a full directory map and cross-references to where each piece is explained in depth. Flagged honestly rather than hidden: `ARCHITECTURE.md`/`PROJECT_OVERVIEW.md` are stale (pre-date this session's receipt removal and `pages/Dashboard.py` split) and are called out as such, with this README named as the current source of truth instead. |
 
-**Self-assessed so far: 16/16** on the criteria scored against above (this
-table is being reconciled against a newer, more granular rubric - up to
-18 core points across more, smaller criteria - a row at a time; the
-total below will be corrected once every criterion has been re-scored
-against it instead of the table's original, coarser one).
+**Self-assessed so far: 18/18** on the criteria scored against above (this
+table has been reconciled against a newer, more granular rubric - up to
+18 core points across more, smaller criteria - a row at a time as each
+one's exact wording was provided; 18/18 happens to match the rubric's
+stated "up to 18 core points" total, but is only confirmed complete once
+every core criterion has actually been checked against its exact wording,
+not assumed from the point total alone).
 
 ### Bonus (scored against the newer rubric)
 
