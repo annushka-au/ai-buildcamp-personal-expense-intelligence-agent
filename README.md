@@ -64,7 +64,10 @@ Direction 3 "Dashboarding" view, sourced from the same
 `find_anomalies` calls the chat agent and `api.py` use, so none of the
 three (chat, Streamlit, React) can ever disagree. Every section is a
 collapsible `st.expander` (expanded by default) so a long dashboard can
-be scanned or tidied up section by section. Every table has an
+be scanned or tidied up section by section. "Spend by category" has a
+pie chart (`plotly`) next to its table, plus a category search - pick
+one and every matching transaction (any month, not just the current
+one) shows up as its own row below. Every table has an
 **Export CSV** button (both UIs); the React dashboard also has an
 **Export PDF report** button that snapshots the whole dashboard (charts
 and tables) into a single-page PDF (`html2canvas-pro` + `jsPDF`, lazy-
