@@ -33,7 +33,7 @@ when to use which, and never allowed to guess a number itself:
 
 | Tool | Job |
 |---|---|
-| `search_expenses` | Hybrid full-text + pgvector semantic search, for open-ended/explanatory questions ("why was spending high in September?") - see "Retrieval evaluation" below for how this was chosen over pure full-text or pure vector. |
+| `search_expenses` | Hybrid full-text + pgvector semantic search, for open-ended/explanatory questions ("why was spending high in September?") - see "Retrieval evaluation" (under "Database (PostgreSQL + pgvector)", further below) for how this was chosen over pure full-text or pure vector. |
 | `query_expenses` | Exact filtering/aggregation (sum, count, avg; grouped by category/month/merchant) - for anything needing a real, deterministic number. |
 | `get_top_expenses` | The N single largest individual transactions, sorted by amount - added after a live run showed the model guessing wrong ("biggest expense") by summing per merchant instead of sorting individual transactions; now a dedicated, deterministic tool instead. |
 | `find_recurring_charges` | Groups transactions by merchant across months, flags ones repeating at a similar amount - for subscriptions/recurring-bill questions. |
@@ -64,7 +64,7 @@ wrong household's or wrong branch's data.
 A second, separate LLM usage - outside the chat agent, during CSV
 ingestion - turns a raw bank-statement line (e.g.
 `EFTPOS WOOLWORTHS 2103 SYDNEY AU`) into a clean merchant name and
-category, grounded by RAG (see "Retrieval evaluation" below): the model is
+category, grounded by RAG (see "Retrieval evaluation" under "Database (PostgreSQL + pgvector)", further below): the model is
 shown `category_dictionary`'s actual descriptions (not bare codes) and up
 to 3 of this household's own already-categorized similar transactions,
 retrieved by pgvector similarity, so it has concrete local precedent
@@ -100,38 +100,42 @@ Run the interactive chat interface to test the agent:
 
     uv run streamlit run app.py
 
-This opens at `http://localhost:8501` in your browser. Type a question about
-your spending (e.g. "Why were my expenses unusually high in September?") and
-the agent's answer appears below, along with an expandable panel showing
-which tools it called, with what arguments, and what they returned. A second
-page, **Dashboard** (`pages/Dashboard.py`), shows spend-by-category,
-spend-by-month, a **budget-vs-actual** table (highlighting categories over
-their monthly budget), **anomaly flags** (transactions 3x+ a household's
-own typical spend in that category), and recurring charges - the
-Direction 3 "Dashboarding" view, sourced from the same
-`query_expenses`/`find_recurring_charges`/`get_budget_comparison`/
-`find_anomalies` calls the chat agent and `api.py` use, so none of the
-three (chat, Streamlit, React) can ever disagree. Every section is a
-collapsible `st.expander` (expanded by default) so a long dashboard can
-be scanned or tidied up section by section. "Spend by category" has a
-pie chart (`plotly`) next to its table, plus a category search - pick
-one and every matching transaction (any month, not just the current
-one) shows up as its own row below. Every table has an
-**Export CSV** button (both UIs); the React dashboard also has an
-**Export PDF report** button that snapshots the whole dashboard (charts
-and tables) into a single-page PDF (`html2canvas-pro` + `jsPDF`, lazy-
-loaded only when clicked - see "API + React frontend" below).
+This opens at `http://localhost:8501` in your browser, behind a single
+shared sidebar (mascot, household, the Demo/Real data switch, then the
+nav itself - `app.py` renders this once and every page reads it from
+`st.session_state`, so none of the pages duplicate it or can disagree
+about which household/branch is selected). The sidebar is grouped into
+three sections:
 
-A third page, **Ingestion Monitor** (`pages/Ingestion.py`), is the answer
-to "did my bank CSV actually get processed?" without checking email or a
-database client: a table of every file ever staged for the selected
-household - document name, arrival time, status, result (✅/🔁/⚠️/❌),
-processing duration, the exact time it was written, and which table
-(`expenses` vs `real_expenses`) its data landed in - sourced from
-`ingest.list_staged_files`. A **▶ Run ingestion now** button calls
-`ingest.run_ingestion` directly, so dropping a file into
-`data/stage/bank_statements/real/` or `.../synthetic/` and confirming it
-processed never requires the command line.
+- **Reports** - `Overview` (`pages/Overview.py`: the headline KPIs, spend
+  by category with a pie chart + category search, spend by month), plus
+  `Subscriptions`, `Recurring charges`, `Anomalies`, and `Transactions`
+  (`pages/Subscriptions.py`/`Recurring.py`/`Anomalies.py`/`Transactions.py`
+  - each its own page, not a section buried under one long scroll),
+  sourced from the same `query_expenses`/`find_recurring_charges`/
+  `find_anomalies`/`get_top_expenses` calls the chat agent and `api.py`
+  use, so chat, Streamlit, and React can never disagree.
+- **Ask AI** (`views/chat.py`) - type a question (e.g. "Why were my
+  expenses unusually high in September?") and the agent's answer appears
+  below, along with an expandable panel showing which tools it called,
+  with what arguments, and what they returned.
+- **Imports** (`pages/Ingestion.py`) - the answer to "did my bank CSV
+  actually get processed?" without checking email or a database client: a
+  table of every file staged for the selected household and **branch**
+  (filtered by the same Demo/Real switch - result, processing duration,
+  which table (`expenses` vs `real_expenses`) its data landed in), a
+  **▶ Run ingestion now** button (`ingest.run_ingestion`, no command line
+  needed), and a **Reset demo data** button (`db/seed_expenses.py`'s
+  `reset_and_seed()`) so loading the bundled demo dataset never requires
+  the terminal either.
+
+Every section on every report page is a collapsible `st.expander`
+(expanded by default, except Anomalies - collapsed, since it's a
+check-when-needed section) so a long page can be scanned or tidied up
+piece by piece. Every table has an **Export CSV** button; the React
+dashboard also has an **Export PDF report** button that snapshots the
+whole dashboard into a single-page PDF (`html2canvas-pro` + `jsPDF`,
+lazy-loaded only when clicked - see "API + React frontend" below).
 
 Every interaction is automatically traced in Logfire - `agent.py` is
 instrumented with `logfire.instrument_openai()` plus a span per session and
