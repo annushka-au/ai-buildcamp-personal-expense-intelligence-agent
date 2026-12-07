@@ -23,7 +23,7 @@ from agent import (
 )
 from guardrails import is_client_network_allowed
 
-app = FastAPI(title="Personal Expense Intelligence Agent API")
+app = FastAPI(title="Household HQ API")
 
 # The React dev server runs on a different origin (Vite's default
 # localhost:5173) than this API - a prototype's CORS policy, not a

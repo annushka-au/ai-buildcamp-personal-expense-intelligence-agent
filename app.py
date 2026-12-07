@@ -39,7 +39,13 @@ st.markdown(
         --good: #1a7f37;
         --critical: #c0392b;
         --info: #1a5fb4;
-        --live: #d6006e;
+        /* The mascot's own ear blue, darkened just enough to clear WCAG AA
+           (4.5:1) as the pill's solid fill with white text - the raw pixel
+           color (#7dbaf9) only reaches 2.05:1 against white and fails
+           outright. Same hue/saturation as the mascot artwork, L lowered
+           from 0.73 to 0.45 - confirmed via direct contrast-ratio
+           computation, not eyeballed. */
+        --live: #0a71db;
     }
 
     /* Raise the main content closer to the top of the viewport - the
@@ -103,8 +109,11 @@ st.markdown(
     }
     section[data-testid="stSidebar"] div[data-testid="stRadio"] label:has(input:checked) {
         background: var(--live);
-        color: #2a0016;
-        box-shadow: 0 0 0 1px rgba(255,62,165,0.5), 0 0 16px rgba(255,62,165,0.45);
+        /* White, not a dark tint - #0a71db is dark enough itself (4.78:1
+           against white, confirmed) that white text reads correctly here,
+           unlike the old pink's near-black text. */
+        color: #ffffff;
+        box-shadow: 0 0 0 1px rgba(10,113,219,0.5), 0 0 16px rgba(10,113,219,0.45);
     }
     section[data-testid="stSidebar"] div[data-testid="stRadio"] label div[data-testid="stMarkdownContainer"] p {
         color: inherit;

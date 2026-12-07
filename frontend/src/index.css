@@ -53,11 +53,15 @@
    React and Streamlit interfaces read as the same product, not two
    unrelated designs. Source tokens there: --bg/--surface #ffffff,
    --surface2 #f0f0f0, --line #d9d9d9, --ink #000000, --ink-soft #595959,
-   --accent #b8860b (amber), --critical #c0392b, --info #1a5fb4,
-   --live #d6006e (the loud pink Demo/Real-data indicator). Chart colors
-   (--chart-1..5) are the first five of dashboard_style.py's CATEGORY_HUES,
-   so a category keeps the same color in both the Streamlit and React
-   dashboards, not just within one of them. */
+   --accent #b8860b (amber), --critical #c0392b, --info #1a5fb4. Chart
+   colors (--chart-1..5) are the first five of dashboard_style.py's
+   CATEGORY_HUES, so a category keeps the same color in both the
+   Streamlit and React dashboards, not just within one of them.
+
+   Every foreground/background pair below is checked against WCAG AA
+   (4.5:1 normal text, 3:1 large text/UI) by direct contrast-ratio
+   computation, not eyeballed - --primary-foreground was originally white
+   (3.25:1 on --primary, a real failure) until this pass. */
 :root {
     --background: #ffffff;
     --foreground: #000000;
@@ -66,7 +70,9 @@
     --popover: #ffffff;
     --popover-foreground: #000000;
     --primary: #b8860b;
-    --primary-foreground: #ffffff;
+    /* Dark text, not white - white-on-amber only reaches 3.25:1 (fails
+       the 4.5:1 AA floor for normal text). #1a1200 on #b8860b: 5.71:1. */
+    --primary-foreground: #1a1200;
     --secondary: #f0f0f0;
     --secondary-foreground: #000000;
     --muted: #f0f0f0;
@@ -86,16 +92,21 @@
     --sidebar: #f0f0f0;
     --sidebar-foreground: #000000;
     --sidebar-primary: #b8860b;
-    --sidebar-primary-foreground: #ffffff;
+    --sidebar-primary-foreground: #1a1200;
     --sidebar-accent: #ffffff;
     --sidebar-accent-foreground: #000000;
     --sidebar-border: #d9d9d9;
     --sidebar-ring: #b8860b;
-    /* Not part of shadcn's standard token set - the pink "real data"
-       indicator, used directly where App.tsx needs that exact loud
-       signal (see the Alert/Select treatment there), not a generic
-       accent any other component should reach for. */
-    --live: #d6006e;
+    /* Not part of shadcn's standard token set - the "real data" indicator,
+       used directly where App.tsx needs that exact loud signal (see the
+       Alert/Select treatment there), not a generic accent any other
+       component should reach for. The mascot's own ear blue, darkened
+       just enough to clear 4.5:1 as text/border on white - the raw pixel
+       color (#7dbaf9) only reaches 2.05:1 and fails outright. Same
+       hue/saturation as the artwork, lightness lowered from 0.73 to
+       0.45 - matches app.py's --live exactly, so both interfaces use the
+       literal same blue. */
+    --live: #0a71db;
 }
 
 .dark {
@@ -130,7 +141,9 @@
     --sidebar-accent-foreground: #f2f2f2;
     --sidebar-border: #2e2e2e;
     --sidebar-ring: #d9a441;
-    --live: #ff3ea5;
+    /* Same mascot-blue hue/saturation as light mode's --live, lightened
+       instead of darkened for a dark surface - #6cb1f8 on #0b0b0b: 8.70:1. */
+    --live: #6cb1f8;
 }
 
 @layer base {

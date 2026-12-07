@@ -33,7 +33,7 @@ function App() {
       <header className="flex items-center justify-between gap-4 border-b pb-3">
         <h1 className="flex items-center gap-2 text-lg font-semibold">
           <PiggyBank className="size-5 text-primary" />
-          Personal Expense Intelligence Agent
+          Household HQ
         </h1>
 
         <div className="flex items-center gap-2">
