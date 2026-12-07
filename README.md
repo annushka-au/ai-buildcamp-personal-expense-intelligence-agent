@@ -4,23 +4,18 @@ An AI Engineering Buildcamp capstone project.
 
 ## The Problem
 
-Individuals and households want to understand their spending, but manually entering every transaction from receipts, bills, and invoices is tedious and most people give up on it. Without structured data, it's hard to answer simple questions like "why did I spend more this month?" or "how much did I spend on groceries in September?".
+Understanding your own spending from a bank account is harder than it should be. A bank export is a flat CSV of cryptic narratives — a line like `EFTPOS WOOLWORTHS 2103 SYDNEY AU` says nothing about what category it belongs to, whether it's a one-off or a recurring bill, or how this month compares to usual. Reading that export by eye, every month, across every account, is tedious enough that most people simply don't — and lose the ability to answer basic questions like "why was I over budget this month?", "what subscriptions am I actually still paying for?", or "is this charge unusually large for me?".
+
+There's also a real privacy problem with every "AI expense tracker" that solves this by piping your bank statement straight to a cloud LLM: a household's real transaction history — merchants, amounts, patterns — is sensitive data that most people would rather not hand to a third-party API at all, for any convenience.
 
 ## What It Does
 
-Users upload receipts, bills, and invoices as images or PDFs. The system extracts key information — merchant, date, line items, categories, and amounts — and stores it as structured data. Users can then ask questions about their spending in natural language, such as "Why did I spend more this month?" or "How much did I spend on groceries in September?"
+This project turns a raw bank-statement CSV (real or demo) into structured, categorized data, then gives you two ways to make sense of it:
 
-To answer, the system combines structured database queries (for totals, trends, and category breakdowns) with RAG over the original receipts and documents, returning an accurate explanation backed by the underlying transactions.
+- **A dashboard** (Overview, Subscriptions, Recurring charges, Anomalies, Transactions) — spend by category and by month, recurring/subscription detection, and transactions unusually large for their category, all computed from the same underlying queries the chat agent uses, so the two views can never disagree.
+- **A natural-language chat agent** ("Ask AI") that answers specific questions ("why was spending high in September?", "how much do I pay for subscriptions in total?", "what's my single largest expense this year?") by calling deterministic tools over the real data — never guessing a number.
 
-The MVP focuses on:
-
-- Document extraction (receipts, bills, invoices → structured fields)
-- Structured storage of transactions
-- Natural-language querying over spending data
-- RAG over original receipt/document text
-- Basic spending analytics (totals, categories, monthly comparisons)
-
-Later versions could add dashboards, trend analysis, anomaly detection, and expense forecasting.
+The core design decision: for a household's **real** data, every step — merchant/category inference during ingestion, embeddings, and the chat agent's own reasoning — runs entirely on a local LLM (Ollama/Qwen), so real financial data is never sent to a paid third-party API. Only clearly-labelled **synthetic demo data** (toggle in the sidebar) uses a cloud LLM, kept in a physically separate database table so the two can never mix or leak into each other.
 
 ## Setup
 
@@ -792,6 +787,54 @@ a couple of noisier matches elsewhere (generic payment-reference
 "merchants" like "CC PAYMENT" clustering by coincidence at this wider
 tolerance) - acceptable for this view.
 
+### Retrieval evaluation
+
+`search_expenses`'s own docstring claimed, informally, that pure vector
+similarity alone ranked this dataset's two biggest transactions "far too
+low" for a "why was spending high" question. `evals/retrieval_eval.py`
+turns that claim into a measured comparison instead of a comment:
+`vector_only`, `fulltext_only` (Postgres `tsvector`/`tsquery`), and
+`hybrid` (what `search_expenses` actually ships - full-text matches
+ranked first as a group, pgvector cosine distance as the tiebreaker and
+fallback) are each run against 13 hand-labeled queries over household-1's
+seeded demo data, at `search_expenses`'s real production `LIMIT` (13),
+scored with the standard Hit Rate@13 / MRR@13 metrics:
+
+    uv run python evals/retrieval_eval.py
+
+| Strategy | Hit Rate@13 | MRR@13 |
+|---|---|---|
+| `vector_only` | 0.923 | 0.862 |
+| `fulltext_only` | 0.923 | 0.797 |
+| **`hybrid`** | **1.000** | **0.869** |
+
+Hybrid wins outright on both metrics - but the more telling result is a
+single deliberately-constructed query sharing *zero* words with its
+target record's text (a washing-machine replacement, described as "an
+appliance that died and had to be swapped out"): `fulltext_only` returns
+**nothing at all** for it - a hard, structural failure mode, not a
+ranking weakness - while `vector_only` and `hybrid` both return the
+correct record first. That's the actual argument for hybrid over
+full-text: it isn't just "a bit better on average", it's immune to a
+failure mode full-text can't recover from by definition.
+
+The evaluation above runs on the seeded **demo** dataset (OpenAI
+`text-embedding-3-small`, reproducible, committed to the repo) so the
+numbers are exact and rerunnable. A manual spot-check against a real
+household's data (local Ollama `nomic-embed-text` embeddings - never
+committed, never shareable) showed a less clean picture worth reporting
+honestly rather than hiding: on paraphrased queries against terse real
+bank-line text, each strategy won some and lost some (full-text's literal
+keyword match occasionally out-performed the local embedding model's
+semantic ranking, e.g. correctly finding an "insurance" merchant vs.
+vector ranking a wrong insurance policy first), consistent with
+`nomic-embed-text` (768-dim, local) being a weaker embedding model than
+OpenAI's `text-embedding-3-small` (1536-dim, cloud) - an accepted
+tradeoff of this project's local-only-for-real-data guarantee, not
+something the retrieval query structure itself can fix. Hybrid remains
+the right default either way, since it never performs worse than
+whichever single strategy would have won for a given query.
+
 **Subscriptions get their own section**, separate from the general
 "Recurring charges" list - the dashboard's `Subscriptions` expander pulls
 every transaction categorized `subscriptions` *or* `digital_services`
@@ -838,13 +881,18 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 | Criterion | Claim | Evidence |
 |---|---|---|
 | Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
+| Knowledge base and retrieval | 2/2 | pgvector-backed retrieval, used two ways: `search_expenses` (hybrid full-text + vector) and RAG-grounded merchant/category inference (`_find_similar_examples`). Retrieval itself is evaluated, not just used - see "Retrieval evaluation" above: `evals/retrieval_eval.py` compares `vector_only`/`fulltext_only`/`hybrid` on Hit Rate@13 and MRR@13 against 13 hand-labeled queries, hybrid wins outright (1.000/0.869 vs. 0.923/≤0.862), and a deliberately zero-lexical-overlap query shows *why*: `fulltext_only` returns nothing for it, a structural failure hybrid is immune to. |
 | Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
 | Testing | 4/4 | 90 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
 | Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
 
-**Self-assessed total: 16/16** on the core rubric.
+**Self-assessed so far: 4/4** on the criteria scored against above (this
+table is being reconciled against a newer, more granular rubric - up to
+18 core points across more, smaller criteria - a row at a time; the
+total below will be corrected once every criterion has been re-scored
+against it instead of the table's original, coarser one).
 
 ### Bonus items
 
