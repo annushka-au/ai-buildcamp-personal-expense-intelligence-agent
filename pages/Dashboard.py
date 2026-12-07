@@ -214,10 +214,46 @@ with st.expander("Subscriptions", expanded=True):
     if subscription_rows:
         sub_total = sum(r["total"] for r in subscription_rows if not r["is_transfer"])
         st.caption(f"{len(subscription_rows)} transaction(s), ${sub_total:,.2f} total")
-        sub_df = pd.DataFrame(subscription_rows)[
-            ["date", "merchant", "category", "description", "total", "account"]
-        ].rename(columns=lambda c: c.capitalize())
-        st.dataframe(sub_df, hide_index=True)
+
+        by_merchant = {}
+        for r in subscription_rows:
+            if not r["is_transfer"]:
+                by_merchant[r["merchant"]] = by_merchant.get(r["merchant"], 0) + r["total"]
+        merchant_df = pd.DataFrame(
+            sorted(by_merchant.items(), key=lambda kv: kv[1], reverse=True),
+            columns=["Merchant", "Total"],
+        )
+        # Fold anything past the fixed 8-hue ceiling into "Other" rather
+        # than let Plotly auto-generate an indistinguishable 9th+ color
+        # (dataviz skill: never cycle/generate past the token ceiling).
+        if len(merchant_df) > len(CATEGORY_HUES):
+            head = merchant_df.iloc[: len(CATEGORY_HUES) - 1]
+            other_total = merchant_df.iloc[len(CATEGORY_HUES) - 1 :]["Total"].sum()
+            merchant_df = pd.concat(
+                [head, pd.DataFrame([{"Merchant": "Other", "Total": other_total}])],
+                ignore_index=True,
+            )
+
+        sub_color_map = category_color_map([m for m in merchant_df["Merchant"] if m != "Other"])
+        sub_color_map["Other"] = "#9a9a9a"  # neutral gray, not a competing categorical hue
+
+        col_chart, col_table = st.columns([1, 1])
+        with col_chart:
+            fig = px.pie(
+                merchant_df, names="Merchant", values="Total",
+                color="Merchant", color_discrete_map=sub_color_map,
+            )
+            fig.update_layout(
+                showlegend=True,
+                legend=dict(orientation="h", yanchor="top", y=-0.05, xanchor="center", x=0.5),
+                margin=dict(l=0, r=0, t=0, b=0),
+            )
+            st.plotly_chart(fig, use_container_width=True)
+        with col_table:
+            sub_df = pd.DataFrame(subscription_rows)[
+                ["date", "merchant", "category", "description", "total", "account"]
+            ].rename(columns=lambda c: c.capitalize())
+            st.dataframe(sub_df, hide_index=True)
         st.download_button(
             "⬇ Export CSV", sub_df.to_csv(index=False), file_name="subscriptions.csv",
             mime="text/csv", key="export_subscriptions",
