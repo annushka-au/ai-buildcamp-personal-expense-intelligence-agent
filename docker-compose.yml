@@ -69,6 +69,18 @@ services:
       db:
         condition: service_healthy
 
+  # Local SMTP catcher for testing notifications.py without a real mailbox -
+  # accepts any login, never actually delivers mail. Web UI at
+  # http://localhost:8025 shows every email ingest.py sends.
+  mailpit:
+    image: axllent/mailpit:latest
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    ports:
+      - "8025:8025"
+      - "1125:1025"
+
   frontend:
     image: node:22-slim
     working_dir: /app

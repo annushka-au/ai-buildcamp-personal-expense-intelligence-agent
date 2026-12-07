@@ -59,6 +59,20 @@ def test_send_email_failure_is_caught_not_raised(monkeypatch):
     notifications.send_email("Subject", "Body")  # must not raise
 
 
+def test_send_email_skips_starttls_when_tls_disabled(monkeypatch):
+    _configure(monkeypatch)
+    monkeypatch.setattr(notifications, "SMTP_USE_TLS", False)
+    mock_server = MagicMock()
+    mock_smtp_class = MagicMock()
+    mock_smtp_class.return_value.__enter__.return_value = mock_server
+    monkeypatch.setattr(notifications.smtplib, "SMTP", mock_smtp_class)
+
+    notifications.send_email("Subject", "Body")
+
+    mock_server.starttls.assert_not_called()
+    mock_server.login.assert_called_once_with("bot@example.com", "hunter2")
+
+
 def test_notify_file_arrived_mentions_file_and_household(monkeypatch):
     sent = {}
     monkeypatch.setattr(

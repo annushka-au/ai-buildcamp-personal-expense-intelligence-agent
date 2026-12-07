@@ -235,7 +235,7 @@ an empty database).
 `.github/workflows/tests.yml` runs the full test suite on every push to
 `main` and every pull request: a `pgvector/pgvector:pg17` Postgres service,
 schema + staging SQL applied, `db/seed_expenses.py` run, then
-`uv run python -m pytest -v` - the same 65 tests, nothing mocked, that run
+`uv run python -m pytest -v` - the same 66 tests, nothing mocked, that run
 locally.
 
 Required repository secret: **`OPENAI_API_KEY`** (Settings → Secrets and
@@ -555,6 +555,12 @@ transaction(s): 3 written, 0 duplicate(s), 0 failed."). Configure
 (see `.env.example` for a Gmail-with-an-app-password example) - if any of
 the five is unset, `send_email()` logs and skips rather than raising,
 since a missing email config must never block the actual ingestion work.
+To test this live without a real mailbox, `docker compose up -d mailpit`
+runs a local SMTP catcher (accepts any login, never delivers mail, caught
+messages show up at http://localhost:8025) - point `.env` at it per the
+commented-out block in `.env.example` (this also sets `SMTP_USE_TLS=false`,
+since Mailpit's plaintext SMTP doesn't speak STARTTLS the way a real
+provider does).
 Receipts don't send notifications yet - same on-demand-pass scope
 decision as the rest of `ingest.py`, not a design limitation of
 `notifications.py` itself.
@@ -590,7 +596,7 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 |---|---|---|
 | Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
 | Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
-| Testing | 4/4 | 65 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
+| Testing | 4/4 | 66 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, receipt extraction + reconciliation, stage scanning, ingestion orchestration, guardrails, email notifications) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). Code is organized by responsibility, not one script: `agent.py` (tools + loop), `receipt_extraction.py`, `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires the three together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
 | Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |

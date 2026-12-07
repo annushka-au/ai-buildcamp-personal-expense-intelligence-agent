@@ -26,6 +26,10 @@ SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_USER = os.getenv("SMTP_USER")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 EMAIL_TO = os.getenv("EMAIL_TO")
+# Real providers (Gmail etc.) require STARTTLS - local catchers like the
+# Mailpit container in docker-compose.yml don't speak TLS at all, so this
+# is the one escape hatch for local testing.
+SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").lower() != "false"
 
 
 def _is_configured():
@@ -52,7 +56,8 @@ def send_email(subject, body):
 
     try:
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
-            server.starttls()
+            if SMTP_USE_TLS:
+                server.starttls()
             server.login(SMTP_USER, SMTP_PASSWORD)
             server.send_message(message)
         logger.info("Sent notification email: %s", subject)
