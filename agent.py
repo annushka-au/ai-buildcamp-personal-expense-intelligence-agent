@@ -100,6 +100,10 @@ def _row_to_record(row):
         "description": row["description"],
         "total": float(row["total"]),
         "account": row["account"],
+        # .get(), not row["is_transfer"] - not every caller's SELECT
+        # includes this column (e.g. check_duplicate_expense doesn't need
+        # it), and "not explicitly flagged" is a safe default either way.
+        "is_transfer": row.get("is_transfer", False),
     }
 
 
@@ -129,6 +133,10 @@ def get_budget_comparison(household_id, month=None, is_real_data=False):
     EXPENSE_TABLES. `budgets` itself isn't split by data source - a
     household's budget targets are the same numbers regardless of which
     table its transactions are read from.
+
+    is_transfer rows are excluded from both the month auto-detection and
+    the actual comparison - a transfer to a savings account isn't
+    spending against any budget category.
     """
     table = EXPENSE_TABLES[is_real_data]
     with db_connection.cursor(row_factory=dict_row) as cur:
@@ -136,7 +144,7 @@ def get_budget_comparison(household_id, month=None, is_real_data=False):
             cur.execute(
                 f"""
                 SELECT to_char(date, 'YYYY-MM') AS month
-                FROM {table} WHERE household_id = %s
+                FROM {table} WHERE household_id = %s AND NOT is_transfer
                 GROUP BY month HAVING COUNT(*) >= 3
                 ORDER BY month DESC LIMIT 1
                 """,
@@ -154,6 +162,7 @@ def get_budget_comparison(household_id, month=None, is_real_data=False):
                 ON e.household_id = b.household_id
                 AND e.category = b.category
                 AND to_char(e.date, 'YYYY-MM') = %s
+                AND NOT e.is_transfer
             WHERE b.household_id = %s
             GROUP BY b.category, b.monthly_amount
             ORDER BY b.category
@@ -190,11 +199,15 @@ def find_anomalies(household_id, threshold_multiplier=3, is_real_data=False):
     against; a lone transaction in a category is never flagged.
 
     is_real_data (default False) picks `expenses` vs `real_expenses`.
+    is_transfer rows (money moved to this household's own other
+    accounts - see bank_statement.py's TRANSFER_PATTERN) are excluded -
+    not real spending, so they'd otherwise skew every category's baseline.
     """
     table = EXPENSE_TABLES[is_real_data]
     with db_connection.cursor(row_factory=dict_row) as cur:
         cur.execute(
-            f"SELECT id, date, merchant, category, description, total, account FROM {table} WHERE household_id = %s",
+            f"SELECT id, date, merchant, category, description, total, account "
+            f"FROM {table} WHERE household_id = %s AND NOT is_transfer",
             (household_id,),
         )
         rows = [_row_to_record(r) for r in cur.fetchall()]
@@ -246,6 +259,10 @@ def search_expenses(household_id, query, is_real_data=False):
     (EXPENSE_TABLES) and, to match, which model embeds the query text
     itself - a cloud-embedded query vector isn't comparable to
     real_expenses' local-embedded rows, or vice versa.
+
+    is_transfer rows are excluded - a transfer to this household's own
+    savings account isn't "spending" an open-ended question like "why
+    was spending high" should ever surface as the answer.
     """
     table = EXPENSE_TABLES[is_real_data]
     embedding = embed_text_local(query) if is_real_data else embed_text(openai_client, query)
@@ -261,7 +278,7 @@ def search_expenses(household_id, query, is_real_data=False):
             f"""
             SELECT id, date, merchant, category, description, total, account
             FROM {table}
-            WHERE household_id = %(household_id)s
+            WHERE household_id = %(household_id)s AND NOT is_transfer
             ORDER BY
                 to_tsvector('english', merchant || ' ' || category || ' ' || description)
                     @@ to_tsquery('english', %(tsquery)s) DESC,
@@ -278,7 +295,13 @@ def query_expenses(household_id, filters=None, group_by=None, aggregate=None, is
     """Exact filter and/or aggregation over the expense table.
     Use when the answer needs a real number or a complete, deterministic
     match. is_real_data (default False) picks `expenses` vs
-    `real_expenses` (EXPENSE_TABLES)."""
+    `real_expenses` (EXPENSE_TABLES).
+
+    is_transfer rows (money moved to this household's own other accounts,
+    not real spending - see bank_statement.py's TRANSFER_PATTERN) are
+    included in the plain list (no group_by/aggregate) - still visible,
+    tagged - but excluded once group_by/aggregate turns this into a
+    calculation, so a transfer never inflates a category/month total."""
     table = EXPENSE_TABLES[is_real_data]
     filters = filters or {}
     merchant = filters.get("merchant")
@@ -305,7 +328,7 @@ def query_expenses(household_id, filters=None, group_by=None, aggregate=None, is
     if not group_by and not aggregate:
         with db_connection.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                f"SELECT id, date, merchant, category, description, total, account "
+                f"SELECT id, date, merchant, category, description, total, account, is_transfer "
                 f"FROM {table} {where_sql} ORDER BY date",
                 params,
             )
@@ -326,7 +349,7 @@ def query_expenses(household_id, filters=None, group_by=None, aggregate=None, is
     with db_connection.cursor() as cur:
         cur.execute(
             f"SELECT {group_expr} AS grp, {agg_expr} AS value "
-            f"FROM {table} {where_sql} GROUP BY {group_expr} ORDER BY {group_expr}",
+            f"FROM {table} {where_sql} AND NOT is_transfer GROUP BY {group_expr} ORDER BY {group_expr}",
             params,
         )
         rows = cur.fetchall()
@@ -343,19 +366,21 @@ def find_recurring_charges(
     """Groups transactions by merchant and flags ones that repeat at a similar
     amount, to catch recurring bills/subscriptions even outside the
     'subscriptions' category. is_real_data (default False) picks
-    `expenses` vs `real_expenses` (EXPENSE_TABLES)."""
+    `expenses` vs `real_expenses` (EXPENSE_TABLES). is_transfer rows are
+    excluded - a recurring transfer to a savings account isn't a
+    subscription or a bill."""
     table = EXPENSE_TABLES[is_real_data]
     with db_connection.cursor(row_factory=dict_row) as cur:
         if category:
             cur.execute(
                 f"SELECT id, date, merchant, category, description, total, account "
-                f"FROM {table} WHERE household_id = %s AND LOWER(category) = LOWER(%s)",
+                f"FROM {table} WHERE household_id = %s AND LOWER(category) = LOWER(%s) AND NOT is_transfer",
                 (household_id, category),
             )
         else:
             cur.execute(
                 f"SELECT id, date, merchant, category, description, total, account "
-                f"FROM {table} WHERE household_id = %s",
+                f"FROM {table} WHERE household_id = %s AND NOT is_transfer",
                 (household_id,),
             )
         documents = [_row_to_record(r) for r in cur.fetchall()]
@@ -451,7 +476,7 @@ def check_duplicate_expense(household_id, merchant, date, total, is_real_data=Fa
 
 def write_expense_record(
     household_id, id, date, merchant, category, description, total,
-    source_type="receipt", is_real_data=False, account=None,
+    source_type="receipt", is_real_data=False, account=None, is_transfer=False,
 ):
     """Persists a structured expense record extracted from a document.
 
@@ -493,10 +518,10 @@ def write_expense_record(
 
         cur.execute(
             f"""
-            INSERT INTO {table} (id, date, merchant, category, description, total, source_type, embedding, household_id, account)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO {table} (id, date, merchant, category, description, total, source_type, embedding, household_id, account, is_transfer)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (id, date, merchant, category, description, total, source_type, embedding, household_id, account),
+            (id, date, merchant, category, description, total, source_type, embedding, household_id, account, is_transfer),
         )
 
     return {"id": id, "status": "stored"}

@@ -36,12 +36,14 @@ def scan_stage_folder(folder) -> list[Path]:
     Logs an info message when the folder is empty, so a scan that finds
     nothing to process is visible - e.g. if this ends up called on a
     schedule and genuinely has no work to do, that should show up in
-    logs rather than pass silently. .gitkeep placeholders don't count as
-    files to process.
+    logs rather than pass silently. Any dotfile (.gitkeep, macOS's
+    .DS_Store, ...) doesn't count as a file to process - confirmed live
+    that watch_ingestion.py's poll loop otherwise picks up .DS_Store and
+    fails trying to parse it as a bank statement CSV.
     """
     files = [
         f for f in Path(folder).iterdir()
-        if f.is_file() and f.name != ".gitkeep"
+        if f.is_file() and not f.name.startswith(".")
     ]
     if not files:
         logger.info("No files to process in %s", folder)

@@ -40,6 +40,25 @@ def test_account_is_none_when_the_export_has_no_account_column(tmp_path):
     assert all(t["account"] is None for t in transactions)
 
 
+def test_flags_internal_transfers_not_real_spending(tmp_path):
+    """Confirmed live against a real export: three TFR rows (to a term
+    deposit and two other own accounts) totalled $12,000 and inflated
+    one month's reported spend ~40x - these must be flagged, not counted
+    as ordinary spending."""
+    path = tmp_path / "transfers.csv"
+    path.write_text(
+        "Date,Description,Debit Amount\n"
+        "04/12/2026,WITHDRAWAL ONLINE 100201 TFR Savings Account,5000.00\n"
+        "02/12/2026,WITHDRAWAL ONLINE 100202 BPAY Council Rates,1126.00\n"
+    )
+
+    transactions = parse_bank_statement_csv(path)
+
+    by_desc = {t["description"]: t["is_transfer"] for t in transactions}
+    assert by_desc["WITHDRAWAL ONLINE 100201 TFR Savings Account"] is True
+    assert by_desc["WITHDRAWAL ONLINE 100202 BPAY Council Rates"] is False
+
+
 def test_captures_account_column_when_present(tmp_path):
     path = tmp_path / "multi_account.csv"
     path.write_text(

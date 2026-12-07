@@ -169,3 +169,49 @@ def test_search_expenses_is_real_data_only_sees_real_expenses(real_expense_rows)
 
     assert any(r["merchant"] == merchant for r in real_results)
     assert not any(r["merchant"] == merchant for r in demo_results)
+
+
+def test_is_transfer_is_visible_in_the_ledger_but_excluded_from_calculations(monkeypatch):
+    """Confirmed live against a real export: three internal-transfer rows
+    (to a term deposit and two other own accounts) totalled $12,000 and
+    inflated one month's reported "spend" ~40x before this was caught.
+    is_transfer rows must still show up in query_expenses' plain list
+    (the ledger - tagged, not hidden) but never in any aggregate."""
+    monkeypatch.setattr(agent, "embed_text_local", lambda text: [0.1] * 768)
+
+    normal_id = f"test-normal-{uuid.uuid4().hex[:8]}"
+    transfer_id = f"test-transfer-{uuid.uuid4().hex[:8]}"
+    merchant = f"TransferTest {uuid.uuid4().hex[:8]}"
+    write_expense_record(
+        HOUSEHOLD, normal_id, "2026-09-01", merchant, "household",
+        "a real purchase", 50.0, source_type="bank_statement", is_real_data=True,
+    )
+    write_expense_record(
+        HOUSEHOLD, transfer_id, "2026-09-02", merchant, "transfer",
+        "WITHDRAWAL ONLINE TFR Fixed Optio", 250000.0,
+        source_type="bank_statement", is_real_data=True, is_transfer=True,
+    )
+
+    try:
+        ledger = query_expenses(HOUSEHOLD, filters={"merchant": merchant}, is_real_data=True)
+        assert len(ledger) == 2
+        by_id = {r["id"]: r for r in ledger}
+        assert by_id[normal_id]["is_transfer"] is False
+        assert by_id[transfer_id]["is_transfer"] is True
+
+        by_category = query_expenses(
+            HOUSEHOLD, filters={"merchant": merchant}, group_by="category",
+            aggregate="sum", is_real_data=True,
+        )
+        total = sum(g["value"] for g in by_category)
+        assert total == 50.0  # the $250,000 transfer must not be in here
+
+        budget = get_budget_comparison(HOUSEHOLD, month="2026-09", is_real_data=True)
+        household_cat = next(c for c in budget["categories"] if c["category"] == "household")
+        assert household_cat["actual"] < 250000  # transfer excluded from the budget total too
+
+        recurring = find_recurring_charges(HOUSEHOLD, is_real_data=True)
+        assert not any(r["merchant"] == merchant for r in recurring)  # only 1 non-transfer txn anyway
+    finally:
+        with db_connection.cursor() as cur:
+            cur.execute("DELETE FROM real_expenses WHERE id IN (%s, %s)", (normal_id, transfer_id))

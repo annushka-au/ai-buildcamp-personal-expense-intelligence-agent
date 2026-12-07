@@ -39,129 +39,138 @@ if is_real_data:
 else:
     st.info("🟢 **DEMO DATA** - the seeded synthetic dataset, for testing/presentation.")
 
-by_category = query_expenses(household_id, group_by="category", aggregate="sum", is_real_data=is_real_data)
-if by_category:
-    st.subheader("Spend by category")
-    df = pd.DataFrame(by_category).set_index("group")
-    st.bar_chart(df["value"])
-else:
-    st.info("No expense records yet.")
+with st.expander("Spend by category", expanded=True):
+    by_category = query_expenses(household_id, group_by="category", aggregate="sum", is_real_data=is_real_data)
+    if by_category:
+        df = pd.DataFrame(by_category).set_index("group")
+        st.bar_chart(df["value"])
+    else:
+        st.info("No expense records yet.")
 
-by_month = query_expenses(household_id, group_by="month", aggregate="sum", is_real_data=is_real_data)
-if by_month:
-    st.subheader("Spend by month")
-    df = pd.DataFrame(by_month).set_index("group")
-    st.line_chart(df["value"])
+with st.expander("Spend by month", expanded=True):
+    by_month = query_expenses(household_id, group_by="month", aggregate="sum", is_real_data=is_real_data)
+    if by_month:
+        df = pd.DataFrame(by_month).set_index("group")
+        st.line_chart(df["value"])
+    else:
+        st.info("No expense records yet.")
 
 budget = get_budget_comparison(household_id, is_real_data=is_real_data)
 
-st.subheader("All transactions for a month")
-available_months = [m["group"] for m in by_month]
-if available_months:
-    # Defaults to the same auto-selected month get_budget_comparison
-    # below picks, so the two sections agree unless you deliberately
-    # look at a different month.
-    default_month = budget["month"] if budget["month"] in available_months else available_months[-1]
-    selected_month = st.selectbox(
-        "Month", sorted(available_months, reverse=True),
-        index=sorted(available_months, reverse=True).index(default_month),
-        key="transactions_month",
-    )
-    year, month_num = (int(p) for p in selected_month.split("-"))
-    last_day = calendar.monthrange(year, month_num)[1]
-    month_transactions = query_expenses(
-        household_id,
-        filters={"date_from": f"{selected_month}-01", "date_to": f"{selected_month}-{last_day:02d}"},
-        is_real_data=is_real_data,
-    )
-    month_total = sum(t["total"] for t in month_transactions)
-    st.caption(f"{len(month_transactions)} transaction(s), ${month_total:,.2f} total")
-    if month_transactions:
-        transactions_df = pd.DataFrame(month_transactions)[
-            ["date", "merchant", "category", "description", "total", "account"]
-        ].rename(columns=lambda c: c.capitalize())
-        st.dataframe(transactions_df, hide_index=True)
+with st.expander("All transactions for a month", expanded=True):
+    available_months = [m["group"] for m in by_month]
+    if available_months:
+        # Defaults to the same auto-selected month get_budget_comparison
+        # below picks, so the two sections agree unless you deliberately
+        # look at a different month.
+        default_month = budget["month"] if budget["month"] in available_months else available_months[-1]
+        selected_month = st.selectbox(
+            "Month", sorted(available_months, reverse=True),
+            index=sorted(available_months, reverse=True).index(default_month),
+            key="transactions_month",
+        )
+        year, month_num = (int(p) for p in selected_month.split("-"))
+        last_day = calendar.monthrange(year, month_num)[1]
+        month_transactions = query_expenses(
+            household_id,
+            filters={"date_from": f"{selected_month}-01", "date_to": f"{selected_month}-{last_day:02d}"},
+            is_real_data=is_real_data,
+        )
+        month_total = sum(t["total"] for t in month_transactions if not t["is_transfer"])
+        transfer_total = sum(t["total"] for t in month_transactions if t["is_transfer"])
+        caption = f"{len(month_transactions)} transaction(s), ${month_total:,.2f} total"
+        if transfer_total:
+            caption += f" (+ ${transfer_total:,.2f} in internal transfers, excluded)"
+        st.caption(caption)
+        if month_transactions:
+            transactions_df = pd.DataFrame(month_transactions)[
+                ["date", "merchant", "category", "description", "total", "account", "is_transfer"]
+            ].rename(columns=lambda c: c.capitalize())
+            st.dataframe(transactions_df, hide_index=True)
+            st.download_button(
+                "⬇ Export CSV", transactions_df.to_csv(index=False),
+                file_name=f"transactions-{selected_month}.csv", mime="text/csv", key="export_transactions",
+            )
+        else:
+            st.info(f"No transactions found for {selected_month}.")
+    else:
+        st.info("No expense records yet.")
+
+with st.expander(
+    f"Budget vs. actual ({budget['month']})" if budget["month"] else "Budget vs. actual", expanded=True,
+):
+    if budget["categories"]:
+        table = pd.DataFrame([
+            {
+                "Category": c["category"],
+                "Budget": c["budget"],
+                "Actual": c["actual"],
+                "% used": c["pct_used"],
+                "Over budget": "⚠️ Yes" if c["over_budget"] else "No",
+            }
+            for c in budget["categories"]
+        ])
+
+        def _highlight_over_budget(row):
+            color = "background-color: #fde2e2" if row["Over budget"] == "⚠️ Yes" else ""
+            return [color] * len(row)
+
+        styled = table.style.apply(_highlight_over_budget, axis=1).format(
+            {"Budget": "${:.2f}", "Actual": "${:.2f}", "% used": "{:.1f}%"}
+        )
+        st.dataframe(styled, hide_index=True)
         st.download_button(
-            "⬇ Export CSV", transactions_df.to_csv(index=False),
-            file_name=f"transactions-{selected_month}.csv", mime="text/csv", key="export_transactions",
+            "⬇ Export CSV", table.to_csv(index=False), file_name="budget-vs-actual.csv",
+            mime="text/csv", key="export_budget",
         )
     else:
-        st.info(f"No transactions found for {selected_month}.")
-else:
-    st.info("No expense records yet.")
-st.subheader(f"Budget vs. actual ({budget['month']})" if budget["month"] else "Budget vs. actual")
-if budget["categories"]:
-    table = pd.DataFrame([
-        {
-            "Category": c["category"],
-            "Budget": c["budget"],
-            "Actual": c["actual"],
-            "% used": c["pct_used"],
-            "Over budget": "⚠️ Yes" if c["over_budget"] else "No",
-        }
-        for c in budget["categories"]
-    ])
+        st.info("No budgets set for this household yet.")
 
-    def _highlight_over_budget(row):
-        color = "background-color: #fde2e2" if row["Over budget"] == "⚠️ Yes" else ""
-        return [color] * len(row)
+with st.expander("Anomalies", expanded=True):
+    anomalies = find_anomalies(household_id, is_real_data=is_real_data)
+    if anomalies:
+        st.warning(
+            f"{len(anomalies)} transaction(s) are unusually large for their category "
+            "(3x+ the household's own typical spend in that category)."
+        )
+        table = [
+            {
+                "Date": a["date"],
+                "Merchant": a["merchant"],
+                "Category": a["category"],
+                "Total": a["total"],
+                "Typical for category": a["category_baseline"],
+                "× typical": a["multiple"],
+            }
+            for a in anomalies
+        ]
+        anomalies_df = pd.DataFrame(table)
+        st.dataframe(anomalies_df, hide_index=True)
+        st.download_button(
+            "⬇ Export CSV", anomalies_df.to_csv(index=False), file_name="anomalies.csv",
+            mime="text/csv", key="export_anomalies",
+        )
+    else:
+        st.info("No anomalies detected - every transaction is in line with this household's own typical spending per category.")
 
-    styled = table.style.apply(_highlight_over_budget, axis=1).format(
-        {"Budget": "${:.2f}", "Actual": "${:.2f}", "% used": "{:.1f}%"}
-    )
-    st.dataframe(styled, hide_index=True)
-    st.download_button(
-        "⬇ Export CSV", table.to_csv(index=False), file_name="budget-vs-actual.csv",
-        mime="text/csv", key="export_budget",
-    )
-else:
-    st.info("No budgets set for this household yet.")
-
-anomalies = find_anomalies(household_id, is_real_data=is_real_data)
-st.subheader("Anomalies")
-if anomalies:
-    st.warning(
-        f"{len(anomalies)} transaction(s) are unusually large for their category "
-        "(3x+ the household's own typical spend in that category)."
-    )
-    table = [
-        {
-            "Date": a["date"],
-            "Merchant": a["merchant"],
-            "Category": a["category"],
-            "Total": a["total"],
-            "Typical for category": a["category_baseline"],
-            "× typical": a["multiple"],
-        }
-        for a in anomalies
-    ]
-    anomalies_df = pd.DataFrame(table)
-    st.dataframe(anomalies_df, hide_index=True)
-    st.download_button(
-        "⬇ Export CSV", anomalies_df.to_csv(index=False), file_name="anomalies.csv",
-        mime="text/csv", key="export_anomalies",
-    )
-else:
-    st.info("No anomalies detected - every transaction is in line with this household's own typical spending per category.")
-
-st.subheader("Recurring charges")
-recurring = find_recurring_charges(household_id, is_real_data=is_real_data)
-if recurring:
-    table = [
-        {
-            "Merchant": r["merchant"],
-            "Category": r["category"],
-            "Occurrences": len(r["occurrences"]),
-            "Avg amount": r["avg_amount"],
-            "Total": r["total_amount"],
-        }
-        for r in recurring
-    ]
-    recurring_df = pd.DataFrame(table)
-    st.dataframe(recurring_df, hide_index=True)
-    st.download_button(
-        "⬇ Export CSV", recurring_df.to_csv(index=False), file_name="recurring-charges.csv",
-        mime="text/csv", key="export_recurring",
-    )
-else:
-    st.info("No recurring charges detected yet.")
+with st.expander("Recurring charges", expanded=True):
+    recurring = find_recurring_charges(household_id, is_real_data=is_real_data)
+    if recurring:
+        table = [
+            {
+                "Merchant": r["merchant"],
+                "Category": r["category"],
+                "Occurrences": len(r["occurrences"]),
+                "Avg amount": r["avg_amount"],
+                "Total": r["total_amount"],
+            }
+            for r in recurring
+        ]
+        recurring_df = pd.DataFrame(table)
+        st.dataframe(recurring_df, hide_index=True)
+        st.download_button(
+            "⬇ Export CSV", recurring_df.to_csv(index=False), file_name="recurring-charges.csv",
+            mime="text/csv", key="export_recurring",
+        )
+    else:
+        st.info("No recurring charges detected yet.")

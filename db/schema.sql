@@ -203,3 +203,17 @@ ALTER TABLE budgets ADD CONSTRAINT budgets_category_fkey
 
 ALTER TABLE expenses      ADD COLUMN IF NOT EXISTS account VARCHAR(100);
 ALTER TABLE real_expenses ADD COLUMN IF NOT EXISTS account VARCHAR(100);
+
+-- ---------------------------------------------------------------------
+-- is_transfer: moving money between this household's own accounts (a
+-- savings account, a term deposit, ...) - not real spending. Confirmed
+-- live: three such rows in one real export totalled $12,000 and
+-- inflated one month's reported spend ~40x before this was caught (see
+-- bank_statement.py's TRANSFER_PATTERN). Stored, not discarded - still
+-- visible in the raw transaction list - but excluded from every
+-- aggregate (query_expenses' grouped/aggregate mode,
+-- get_budget_comparison, find_anomalies, find_recurring_charges).
+-- ---------------------------------------------------------------------
+
+ALTER TABLE expenses      ADD COLUMN IF NOT EXISTS is_transfer BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE real_expenses ADD COLUMN IF NOT EXISTS is_transfer BOOLEAN NOT NULL DEFAULT FALSE;
