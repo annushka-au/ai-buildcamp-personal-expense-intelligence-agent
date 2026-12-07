@@ -57,6 +57,29 @@ BUDGETS = {
 }
 
 
+def reset_and_seed():
+    """Destructive reset for the two seeded demo households: wipes their
+    existing `expenses`/`budgets` rows (and un-links any staged_files
+    audit rows that pointed at a now-deleted expense, rather than
+    deleting the audit trail itself), then seeds fresh from the bundled
+    sample data. For pages/Ingestion.py's "Reset demo data" button -
+    demo data is synthetic and meant to be disposable, unlike
+    db/clear_database.py's full wipe (which also touches real_expenses
+    and every household)."""
+    household_ids = list(DATASETS.keys())
+    with psycopg.connect(DATABASE_URL) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE staged_files SET expense_id = NULL "
+                "WHERE expense_id IN (SELECT id FROM expenses WHERE household_id = ANY(%s))",
+                (household_ids,),
+            )
+            cur.execute("DELETE FROM expenses WHERE household_id = ANY(%s)", (household_ids,))
+            cur.execute("DELETE FROM budgets WHERE household_id = ANY(%s)", (household_ids,))
+        conn.commit()
+    seed()
+
+
 def seed():
     openai_client = OpenAI()
 
