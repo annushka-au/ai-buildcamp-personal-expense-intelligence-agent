@@ -130,6 +130,12 @@ st.markdown(
         border: 1px solid var(--line);
         border-radius: 12px;
     }
+    /* Expand/collapse chevron, in the accent color instead of default
+       ink - makes the toggle affordance stand out from the plain-text
+       section title next to it. */
+    div[data-testid="stExpander"] [data-testid="stIconMaterial"] {
+        color: var(--accent);
+    }
     div[data-testid="stMetric"] {
         background: var(--surface);
         border: 1px solid var(--line);
@@ -182,14 +188,10 @@ with st.sidebar:
     st.session_state["household"] = selected_household
     household_id = selected_household["id"]
 
-    brand_logo, brand_text = st.columns([1, 3], gap="small", vertical_alignment="center")
-    with brand_logo:
-        st.image("assets/mascot.png", width=56)
-    with brand_text:
-        st.markdown(
-            f'<div class="hq-brand"><div><b>Household</b><div>{selected_household["name"]}</div></div></div>',
-            unsafe_allow_html=True,
-        )
+    # Stacked, not side-by-side columns - at this size (112px, double the
+    # original 56px) a narrow sidebar column would squeeze the image.
+    st.image("assets/mascot.png", width=112)
+    st.markdown('<div class="hq-brand"><b>Household</b></div>', unsafe_allow_html=True)
 
     data_source = st.radio(
         "Data source", ["Demo", "Real data"], key="data_source",
@@ -205,21 +207,28 @@ with st.sidebar:
     # sidebar regardless of script order - these st.page_link calls are
     # the real nav, placed here (after brand + the data switch) so the
     # order matches the mockup: brand -> switch -> nav links.
-    ask_page = st.Page("views/chat.py", title="Ask", icon="🗨️", default=True)
-    overview_page = st.Page("pages/Overview.py", title="Overview", icon="📊")
+    overview_page = st.Page("pages/Overview.py", title="Overview", icon="📊", default=True)
     subscriptions_page = st.Page("pages/Subscriptions.py", title="Subscriptions", icon="🔁")
     recurring_page = st.Page("pages/Recurring.py", title="Recurring", icon="📆")
-    budget_page = st.Page("pages/Budget.py", title="Budget", icon="🎯")
     anomalies_page = st.Page("pages/Anomalies.py", title="Anomalies", icon="⚠️")
     transactions_page = st.Page("pages/Transactions.py", title="Transactions", icon="🧾")
+    ask_page = st.Page("views/chat.py", title="Ask AI", icon="🗨️")
     imports_page = st.Page("pages/Ingestion.py", title=imports_title, icon="📥")
 
-    all_pages = [
-        ask_page, overview_page, subscriptions_page, recurring_page,
-        budget_page, anomalies_page, transactions_page, imports_page,
-    ]
-    for page in all_pages:
+    report_pages = [overview_page, subscriptions_page, recurring_page, anomalies_page, transactions_page]
+    all_pages = report_pages + [ask_page, imports_page]
+
+    # Three fenced-off sections - reports, then the AI conversation, then
+    # imports - not one flat list, so "Ask AI" (a conversation with an
+    # LLM) reads as a distinct kind of page from the report pages around
+    # it, not just one more item among them.
+    st.caption("REPORTS")
+    for page in report_pages:
         st.page_link(page)
+    st.divider()
+    st.page_link(ask_page)
+    st.divider()
+    st.page_link(imports_page)
 
 pg = st.navigation(all_pages, position="hidden")
 pg.run()

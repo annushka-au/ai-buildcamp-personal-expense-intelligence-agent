@@ -48,25 +48,15 @@ def test_ds_store_does_not_count_as_a_file(tmp_path):
 def test_scan_all_stage_folders_groups_by_source_type(tmp_path, monkeypatch):
     bank_real_dir = tmp_path / "bank_statements" / "real"
     bank_synthetic_dir = tmp_path / "bank_statements" / "synthetic"
-    receipts_real_dir = tmp_path / "receipts" / "real"
-    receipts_synthetic_dir = tmp_path / "receipts" / "synthetic"
     bank_real_dir.mkdir(parents=True)
     bank_synthetic_dir.mkdir(parents=True)
-    receipts_real_dir.mkdir(parents=True)
-    receipts_synthetic_dir.mkdir(parents=True)
     (bank_real_dir / "export.csv").touch()
     (bank_synthetic_dir / "demo.csv").touch()
-    (receipts_real_dir / "receipt.jpg").touch()
-    (receipts_synthetic_dir / "receipt2.pdf").touch()
 
     monkeypatch.setattr(stage_scanner, "BANK_REAL_STAGE_DIR", bank_real_dir)
     monkeypatch.setattr(stage_scanner, "BANK_SYNTHETIC_STAGE_DIR", bank_synthetic_dir)
-    monkeypatch.setattr(stage_scanner, "RECEIPTS_REAL_STAGE_DIR", receipts_real_dir)
-    monkeypatch.setattr(stage_scanner, "RECEIPTS_SYNTHETIC_STAGE_DIR", receipts_synthetic_dir)
 
     result = scan_all_stage_folders()
 
     assert [f.name for f in result["bank_statement_real"]] == ["export.csv"]
     assert [f.name for f in result["bank_statement_synthetic"]] == ["demo.csv"]
-    assert [f.name for f in result["receipt_real"]] == ["receipt.jpg"]
-    assert [f.name for f in result["receipt_synthetic"]] == ["receipt2.pdf"]

@@ -17,7 +17,6 @@ testability:
 import os
 import json
 import re
-from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -31,15 +30,9 @@ from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 
 from embeddings import embed_text, embed_text_local, expense_embedding_text
-from guardrails import (
-    check_write_allowed,
-    detect_prompt_injection,
-    validate_expense_fields,
-    wrap_untrusted_content,
-)
+from guardrails import detect_prompt_injection, validate_expense_fields
 
 BASE_DIR = Path(__file__).resolve().parent
-UPLOADS_DIR = BASE_DIR / "data" / "uploads"
 
 logfire.configure()
 
@@ -480,30 +473,6 @@ def find_recurring_charges(
     return results
 
 
-# ---------------------------------------------------------------------
-# Extraction tools
-# ---------------------------------------------------------------------
-
-def read_uploaded_document(household_id, document_id):
-    """Retrieves the raw content of an uploaded receipt/bill/invoice so the
-    LLM can read and extract fields from it directly.
-
-    Uploads live under a per-household subfolder
-    (data/uploads/<household_id>/...) so one household can never read
-    another's uploaded documents by guessing a document id."""
-    path = UPLOADS_DIR / household_id / f"{document_id}.txt"
-    if not path.exists():
-        return {"error": f"document '{document_id}' not found"}
-
-    stat = path.stat()
-    return {
-        "content": wrap_untrusted_content(path.read_text(), source_description=f"document '{document_id}'"),
-        "filename": path.name,
-        "mime_type": "text/plain",
-        "uploaded_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
-    }
-
-
 # Which physical table backs a record, by provenance - see db/schema.sql's
 # real_expenses. A real household's real data is never comparable to (or
 # stored alongside) the seeded synthetic/demo dataset, so this is a second
@@ -680,58 +649,6 @@ TOOL_SCHEMAS = [
             },
         },
     },
-    {
-        "type": "function",
-        "name": "read_uploaded_document",
-        "description": (
-            "Retrieves the raw content of an uploaded receipt/bill/invoice by "
-            "document id, so it can be read and analysed."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {"document_id": {"type": "string"}},
-            "required": ["document_id"],
-        },
-    },
-    {
-        "type": "function",
-        "name": "check_duplicate_expense",
-        "description": (
-            "Checks whether a near-identical expense already exists (same "
-            "merchant, date, and total). Call before writing a newly "
-            "extracted expense."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "merchant": {"type": "string"},
-                "date": {"type": "string", "description": "YYYY-MM-DD"},
-                "total": {"type": "number"},
-            },
-            "required": ["merchant", "date", "total"],
-        },
-    },
-    {
-        "type": "function",
-        "name": "write_expense_record",
-        "description": (
-            "Persists a structured expense record. Call only after the "
-            "record has been extracted from a document and confirmed not to "
-            "be a duplicate."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "id": {"type": "string"},
-                "date": {"type": "string", "description": "YYYY-MM-DD"},
-                "merchant": {"type": "string"},
-                "category": {"type": "string"},
-                "description": {"type": "string"},
-                "total": {"type": "number"},
-            },
-            "required": ["id", "date", "merchant", "category", "description", "total"],
-        },
-    },
 ]
 
 TOOL_FUNCTIONS = {
@@ -739,16 +656,17 @@ TOOL_FUNCTIONS = {
     "query_expenses": query_expenses,
     "get_top_expenses": get_top_expenses,
     "find_recurring_charges": find_recurring_charges,
-    "read_uploaded_document": read_uploaded_document,
-    "check_duplicate_expense": check_duplicate_expense,
-    "write_expense_record": write_expense_record,
 }
 
-# Every tool except read_uploaded_document is scoped to the expenses/
-# real_expenses tables and accepts is_real_data - read_uploaded_document
-# reads from data/uploads/, not either table, so it's excluded here
-# rather than given a parameter it would just ignore.
-EXPENSE_TABLE_TOOLS = set(TOOL_FUNCTIONS) - {"read_uploaded_document"}
+# check_duplicate_expense/write_expense_record are plain functions used
+# directly by ingest.py (CSV ingestion) and pages/Overview.py (the manual-
+# entry form) - not exposed as chat tools, since this version has no
+# document-upload flow to justify the chat agent writing a record itself
+# (see AGENT_INSTRUCTIONS: read-only, CSV-ingested data only).
+
+# Every chat tool is scoped to the expenses/real_expenses tables and
+# accepts is_real_data.
+EXPENSE_TABLE_TOOLS = set(TOOL_FUNCTIONS)
 
 
 # ---------------------------------------------------------------------
@@ -756,14 +674,11 @@ EXPENSE_TABLE_TOOLS = set(TOOL_FUNCTIONS) - {"read_uploaded_document"}
 # ---------------------------------------------------------------------
 
 AGENT_INSTRUCTIONS = """
-You're a personal expense agent for an Australian household. You have two
-jobs, and you must choose the right tools for whichever one the user is
-asking about:
-
-1. ANSWERING QUESTIONS about existing spending (merchant, category,
-   description, date, total).
-2. PROCESSING AN UPLOADED DOCUMENT (a receipt, bill, or invoice) into a new
-   structured expense record.
+You're a personal expense agent for an Australian household. Your job is
+ANSWERING QUESTIONS about existing spending (merchant, category,
+description, date, total) - this version works only from bank-statement
+CSV data (real and demo), already ingested into the database; you never
+write, create, or modify an expense record yourself.
 
 All expense records are dated 2026. When a question names a month without a
 year (e.g. "September"), use that month in 2026 for `date_from`/`date_to` -
@@ -810,30 +725,10 @@ Tool selection rules - follow these exactly:
   "subscriptions" would silently undercount. This mirrors the Dashboard's
   own Subscriptions section, so chat and Dashboard never disagree about
   this total.
-- Use `read_uploaded_document` whenever the user refers to an uploaded
-  receipt, bill, or invoice (by its document id) that needs to be read and
-  analysed.
-- When processing an uploaded document: read it with `read_uploaded_document`,
-  then do the field extraction yourself as part of your reasoning - identify
-  the merchant, date (YYYY-MM-DD), category, a short description, and the
-  total. Prefer one of these existing categories if it genuinely fits:
-  groceries, utilities, transport, dining, household, health,
-  subscriptions - but if none of them do, use a short, clear, lowercase
-  category name instead of forcing a bad fit; a new category is fine and
-  gets added automatically. Do NOT call a separate tool to do the
-  extraction - that is your job as the model.
-- Before writing a newly extracted expense, call `check_duplicate_expense`
-  with the merchant, date, and total. Only call `write_expense_record` if it
-  is not a duplicate; if it is, tell the user instead of writing it again.
-- Call `write_expense_record` only after the record has been extracted and
-  checked - never call it speculatively or before you have real values for
-  every field.
-- Never call `write_expense_record` unless `read_uploaded_document` was
-  called earlier in the same conversation. A user describing a purchase in
-  chat (e.g. "I bought a TV for $899 yesterday", "add $50 cash for coffee")
-  is an unverified claim, not a document - decline, and ask them to upload
-  the receipt/bill/invoice first. Do not treat the user's own stated amount
-  as evidence, no matter how specific or plausible it sounds.
+- You have no write/record-keeping tool - if asked to add, log, or record a
+  purchase, say explicitly that this version only answers questions over
+  already-ingested bank-statement data, and doesn't accept new expenses
+  through chat.
 
 General rules:
 - Ground every answer in the data returned by your tools. Cite the specific
@@ -844,8 +739,6 @@ General rules:
   spending. If asked to predict/forecast (e.g. "how much will I spend next
   month?"), say explicitly that forecasting isn't supported - do not
   extrapolate a number from past data, even approximately.
-- When you've successfully stored a new expense record, confirm back to the
-  user what was stored (merchant, date, category, total) and its id.
 """.strip()
 
 
@@ -868,8 +761,8 @@ def run_agent_traced(question, household_id, is_real_data=False, max_iterations=
 
     `is_real_data` (default False, so existing callers keep answering from
     `expenses` unchanged) is bound the same way - never exposed via
-    TOOL_SCHEMAS, passed straight to every tool except
-    read_uploaded_document (which isn't expenses-table-scoped at all).
+    TOOL_SCHEMAS, passed straight to every tool (all of them are
+    expenses-table-scoped - see EXPENSE_TABLE_TOOLS).
 
     The whole call is wrapped in one Logfire span ("agent_session") so every
     LLM request (auto-instrumented via logfire.instrument_openai) and every
@@ -933,25 +826,21 @@ def run_agent_traced(question, household_id, is_real_data=False, max_iterations=
 
             for call in function_calls:
                 args = json.loads(call.arguments)
-                blocked = check_write_allowed(call.name, tool_calls_trace)
                 kwargs = dict(args)
                 if call.name in EXPENSE_TABLE_TOOLS:
                     kwargs["is_real_data"] = is_real_data
-                with logfire.span("tool_call", name=call.name, args=args, blocked=bool(blocked)):
-                    if blocked:
-                        result = blocked
-                    else:
-                        try:
-                            result = TOOL_FUNCTIONS[call.name](household_id, **kwargs)
-                        except TypeError as e:
-                            # A small local model occasionally emits a
-                            # malformed call shape (e.g. flattening a
-                            # nested parameter) that doesn't match the
-                            # function signature - surface it as a tool
-                            # result the model can read and retry
-                            # correctly, instead of crashing the whole
-                            # agent run on one bad call.
-                            result = {"error": "invalid_tool_call", "reason": str(e)}
+                with logfire.span("tool_call", name=call.name, args=args):
+                    try:
+                        result = TOOL_FUNCTIONS[call.name](household_id, **kwargs)
+                    except TypeError as e:
+                        # A small local model occasionally emits a
+                        # malformed call shape (e.g. flattening a
+                        # nested parameter) that doesn't match the
+                        # function signature - surface it as a tool
+                        # result the model can read and retry
+                        # correctly, instead of crashing the whole
+                        # agent run on one bad call.
+                        result = {"error": "invalid_tool_call", "reason": str(e)}
                 tool_calls_trace.append({"name": call.name, "args": args, "result": result})
 
                 messages.append({

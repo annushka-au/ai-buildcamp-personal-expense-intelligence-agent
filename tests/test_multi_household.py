@@ -15,7 +15,6 @@ from agent import (
     db_connection,
     find_recurring_charges,
     query_expenses,
-    read_uploaded_document,
     search_expenses,
     write_expense_record,
 )
@@ -105,13 +104,3 @@ def test_write_expense_record_is_scoped_to_its_household(cleanup_expense):
 
     assert any(r["id"] == written["id"] for r in query_expenses(HOUSEHOLD_2))
     assert not any(r["id"] == written["id"] for r in query_expenses(HOUSEHOLD_1))
-
-
-def test_read_uploaded_document_cannot_read_another_households_upload():
-    # household-1's real demo upload, by id, from household-2's context.
-    result = read_uploaded_document(HOUSEHOLD_2, "upload-001")
-    assert "error" in result
-
-    # It's there for household-1.
-    result = read_uploaded_document(HOUSEHOLD_1, "upload-001")
-    assert "content" in result

@@ -1,11 +1,11 @@
 """
-Ingestion monitoring - a third Streamlit page, next to app.py's chat and
-Dashboard.py's analytics. Shows the audit trail of every file dropped into
-data/stage/{bank_statements/{real,synthetic},receipts}/ for this
-household: when it arrived, how long processing took, whether it
-succeeded or failed, and which table (expenses vs real_expenses) its data
-landed in - see ingest.py's list_staged_files and README's "Local-only
-processing for real bank data".
+Ingestion monitoring - one of the pages behind app.py's shared sidebar.
+Shows the audit trail of every bank-statement CSV dropped into
+data/stage/bank_statements/{real,synthetic}/ for this household: when it
+arrived, how long processing took, whether it succeeded or failed, and
+which table (expenses vs real_expenses) its data landed in - see
+ingest.py's list_staged_files and README's "Local-only processing for
+real bank data".
 
 Also lets you trigger a run directly from the UI (ingest.run_ingestion),
 so dropping a real bank CSV into data/stage/bank_statements/real/ and

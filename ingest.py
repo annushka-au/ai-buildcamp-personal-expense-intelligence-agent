@@ -1,17 +1,17 @@
 """
-Real ingestion pipeline: wires stage_scanner.py (what's waiting),
-receipt_extraction.py (extract + reconcile a receipt image), and
+Real ingestion pipeline: wires stage_scanner.py (what's waiting) and
 bank_statement.py (parse a bank CSV) into the expenses/staged_files
 tables. run_ingestion() itself is one on-demand pass over all stage
 folders - watch_ingestion.py calls it repeatedly on a poll loop for
 automatic processing, rather than this module running its own loop.
 
-staged_files is one row per FILE (db/staging.sql). A receipt file maps to
-exactly one expense - a clean 1:1. A bank-statement CSV maps to many
-transactions, which the schema doesn't track per-row; rather than
-redesigning staged_files under time pressure, this records one summary row
-per CSV (counts in `notes`, `expense_id` only set when exactly one
-transaction was written).
+This version only ingests bank-statement CSVs (real and demo) - no
+document/receipt upload pipeline.
+
+staged_files is one row per FILE (db/staging.sql). A bank-statement CSV
+maps to many transactions, which the schema doesn't track per-row; this
+records one summary row per CSV (counts in `notes`, `expense_id` only set
+when exactly one transaction was written).
 """
 
 import csv
@@ -33,7 +33,6 @@ from agent import check_duplicate_expense, db_connection, write_expense_record
 from bank_statement import parse_bank_statement_csv
 from embeddings import embed_text, embed_text_local
 from notifications import notify_batch_processed, notify_file_arrived, notify_file_processed
-from receipt_extraction import extract_and_validate_receipt
 from stage_scanner import scan_all_stage_folders
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -295,68 +294,6 @@ def _finish_staging(
         )
 
 
-def process_receipt(household_id, path, is_real_data):
-    """is_real_data (required, never defaulted - same pattern as
-    process_bank_statement) picks extract_and_validate_receipt's local-
-    vision-model vs cloud-vision-model branch, and which table
-    (expenses/real_expenses) the resulting record is written to - see
-    stage_scanner.py's receipts/real vs receipts/synthetic split."""
-    file_name = path.name
-    if _already_staged(household_id, file_name):
-        logger.info("Skipping already-staged receipt: %s (%s)", file_name, household_id)
-        return
-
-    staged_id = _stage_file(household_id, file_name, "receipt")
-    destination_table = "real_expenses" if is_real_data else "expenses"
-
-    try:
-        extracted = extract_and_validate_receipt(path, is_real_data)
-    except Exception as exc:
-        logger.exception("Receipt extraction failed for %s", file_name)
-        _finish_staging(staged_id, "failed", destination_table=destination_table, notes=str(exc))
-        return
-
-    if extracted["needs_human_review"]:
-        _finish_staging(
-            staged_id,
-            "needs_human_review",
-            destination_table=destination_table,
-            notes=f"Reconciliation failed: {extracted['validation']}",
-        )
-        return
-
-    merchant = extracted["merchant"]
-    date = extracted["date"]
-    total = extracted["grand_total"]
-    category = extracted["category_guess"]
-    description = f"{merchant} receipt - {len(extracted['line_items'])} item(s)"
-
-    dup = check_duplicate_expense(household_id, merchant, date, total, is_real_data=is_real_data)
-    if dup["is_duplicate"]:
-        _finish_staging(
-            staged_id,
-            "duplicate",
-            destination_table=destination_table,
-            real_expense_id=dup["existing_record"]["id"] if is_real_data else None,
-            expense_id=dup["existing_record"]["id"] if not is_real_data else None,
-            notes="Matches an existing expense record.",
-        )
-        return
-
-    expense_id = f"receipt-{uuid.uuid4().hex[:8]}"
-    write_expense_record(
-        household_id, expense_id, date, merchant, category, description, total,
-        source_type="receipt", is_real_data=is_real_data,
-    )
-    _finish_staging(
-        staged_id,
-        "success",
-        destination_table=destination_table,
-        real_expense_id=expense_id if is_real_data else None,
-        expense_id=expense_id if not is_real_data else None,
-    )
-
-
 def _write_failed_transactions(file_name, failed_rows):
     """Appends failed transactions (with the error that stopped each one)
     to FAILED_DIR/<file_name>.failed.csv - a dedicated directory
@@ -508,16 +445,11 @@ def run_ingestion(household_id):
     split per household - run once per household when you have files from
     more than one waiting (see README's "Ingestion staging").
 
-    Files in .../real/ (bank_statements or receipts) are always processed
-    via the local model; anything in .../synthetic/ always goes through
-    the configured cloud LLM - which folder a file is in is the only
-    thing that decides this, so it can't be gotten wrong by forgetting a
-    flag somewhere."""
+    Files in .../real/ are always processed via the local model; anything
+    in .../synthetic/ always goes through the configured cloud LLM -
+    which folder a file is in is the only thing that decides this, so it
+    can't be gotten wrong by forgetting a flag somewhere."""
     staged = scan_all_stage_folders()
-    for path in staged["receipt_real"]:
-        process_receipt(household_id, path, is_real_data=True)
-    for path in staged["receipt_synthetic"]:
-        process_receipt(household_id, path, is_real_data=False)
     for path in staged["bank_statement_real"]:
         process_bank_statement(household_id, path, is_real_data=True)
     for path in staged["bank_statement_synthetic"]:

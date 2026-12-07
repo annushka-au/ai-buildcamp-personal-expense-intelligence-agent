@@ -24,9 +24,9 @@ from agent import run_agent_traced
 household_id = st.session_state["household"]["id"]
 is_real_data = st.session_state["data_source"] == "Real data"
 
-st.title("Ask")
+st.title("Ask AI")
 st.caption(
-    "Ask about your spending in plain language. Every question is traced in Logfire."
+    "A conversation with an AI about your spending, in plain language. Every question is traced in Logfire."
     + (" Answered locally - never a paid LLM." if is_real_data else " Answered over the demo dataset.")
 )
 

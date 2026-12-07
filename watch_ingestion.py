@@ -3,9 +3,9 @@ Long-running automatic file watcher for data/stage/ - closes the gap
 ARCHITECTURE.md used to note ("today, ingest.py is an on-demand pass,
 not a watcher"). Polls every WATCH_INTERVAL_SECONDS and calls
 run_ingestion for one household each time, so dropping a file into
-data/stage/bank_statements/{real,synthetic}/ or data/stage/receipts/
-gets picked up and processed automatically - no manual `uv run python
-ingest.py` or clicking "Run ingestion now" needed.
+data/stage/bank_statements/{real,synthetic}/ gets picked up and
+processed automatically - no manual `uv run python ingest.py` or
+clicking "Run ingestion now" needed.
 
 Polling, not filesystem events (inotify/FSEvents via the `watchdog`
 package) - simpler, no new dependency, and run_ingestion() is already
