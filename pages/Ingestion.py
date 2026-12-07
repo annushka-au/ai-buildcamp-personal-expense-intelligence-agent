@@ -16,7 +16,6 @@ import pandas as pd
 import streamlit as st
 
 from db.clear_database import TABLES, clear_database
-from db.seed_expenses import reset_and_seed
 from ingest import list_staged_files, run_ingestion
 
 st.title("Imports")
@@ -103,30 +102,13 @@ else:
         )
 
 st.divider()
-with st.expander("🔄 Reset demo data"):
-    st.warning(
-        "Destructive reset, demo households only: deletes every existing "
-        "demo expense and budget (The Original Household + The Chen "
-        "Household), then reloads the bundled sample dataset from scratch. "
-        "Real data (`real_expenses`) and other households' data are never "
-        "touched by this."
-    )
-    confirm_demo_reset = st.checkbox("I understand this replaces all demo data")
-    if st.button("Reset demo data", disabled=not confirm_demo_reset):
-        with st.spinner("Resetting and reseeding demo data…"):
-            reset_and_seed()
-        st.success("Demo data reset.")
-        st.rerun()
-
-st.divider()
 with st.expander("🗑️ Danger zone: clear the database"):
     st.error(
         f"Deletes **every row** from `{'`, `'.join(TABLES)}` - both branches "
         "(demo and real), **every household**, not just the one selected above. "
         "This is not scoped or reversible from here. Clearing `expenses` also "
         "wipes the seeded demo dataset most of the test suite depends on - "
-        "use **Reset demo data** above, or re-run "
-        "`uv run python db/seed_expenses.py`, afterward if you need it back."
+        "re-run `uv run python db/seed_expenses.py` afterward if you need it back."
     )
     confirmation = st.text_input('Type "DELETE ALL" to enable the button below:')
     if st.button("Clear database completely", disabled=confirmation != "DELETE ALL"):

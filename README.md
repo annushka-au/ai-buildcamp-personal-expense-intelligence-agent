@@ -192,9 +192,10 @@ three sections:
   (filtered by the same Demo/Real switch - result, processing duration,
   which table (`expenses` vs `real_expenses`) its data landed in), a
   **▶ Run ingestion now** button (`ingest.run_ingestion`, no command line
-  needed), and a **Reset demo data** button (`db/seed_expenses.py`'s
-  `reset_and_seed()`) so loading the bundled demo dataset never requires
-  the terminal either.
+  needed). Demo data is reset from the terminal instead
+  (`uv run python3 -c "from db.seed_expenses import reset_and_seed; reset_and_seed()"`,
+  or `make db-reset`) - the equivalent in-app button was removed, not
+  something this version needs yet.
 
 Every section on every report page is a collapsible `st.expander`
 (expanded by default, except Anomalies - collapsed, since it's a
@@ -571,7 +572,8 @@ covers the fourth agent tool, `get_top_expenses`, the same way.
 `smtplib.SMTP` replaced by a mock - no real email is ever sent by the test
 suite. `tests/test_dashboard_style.py` covers the shared category-color/
 pie-folding helpers behind every Reports page. `tests/test_seed_expenses.py`
-covers the "Reset demo data" button's `reset_and_seed()` against the real
+covers `db/seed_expenses.py`'s `reset_and_seed()` (run from the terminal
+or `make db-reset`, not currently exposed in the UI) against the real
 database (counts restored, stable across repeated resets, never touches
 `real_expenses`, unlinks rather than FK-blocks on a referencing staged
 file). `tests/test_retrieval_eval.py` covers the Hit Rate/MRR metric
@@ -946,7 +948,7 @@ dict, never a table name an LLM or caller could supply directly.
 toggle - never a silent default.** `query_expenses`, `search_expenses`,
 `find_recurring_charges`, `get_budget_comparison`, and `find_anomalies`
 all take the same `is_real_data` parameter (default `False`). Streamlit
-(`app.py`'s chat, `pages/Dashboard.py`) and the React frontend
+(`app.py`'s shared sidebar, every Reports page) and the React frontend
 (`App.tsx`) both show a data-source picker next to the household picker,
 plus a banner line stating which one is active (🟢 demo / 🔴 real) -
 switching either restarts the chat, so a leftover conversation can never
@@ -1200,7 +1202,7 @@ this kind of project:
 
 | Item | Status |
 |---|---|
-| UI | ✅ Streamlit (`app.py` + `pages/Dashboard.py` + `pages/Ingestion.py`) **and** a production-grade React frontend (`frontend/` + `api.py`) - TypeScript, shadcn/ui, TanStack Query/Table, Apache ECharts |
+| UI | ✅ Streamlit (`app.py` + five Reports pages + `views/chat.py` + `pages/Ingestion.py` - see "Code organization") **and** a production-grade React frontend (`frontend/` + `api.py`), restyled to share the same palette - TypeScript, shadcn/ui, TanStack Query/Table, Apache ECharts |
 | Docker | ✅ `Dockerfile` + `docker-compose.yml` - `db` (Postgres+pgvector), `api`, `app`, `frontend`, `mailpit`, and a one-off `seed` service. **This row's older "verified end to end" claim was stale and wrong** - a fresh `--no-cache` rebuild while reconciling "Best coding practices" below found `Dockerfile` still `COPY`ing `classify.py`/`receipt_extraction.py` (deleted earlier this session - a real rebuild would fail outright), missing `views/`/`assets/`/`dashboard_style.py`/`notifications.py` entirely (the mascot image and the whole Ask AI page silently broke in the container), and `embeddings.py`'s direct `httpx` usage was never a declared dependency. All fixed and actually re-verified live (screenshots of a rebuilt container's Overview and Ask AI pages, both rendering correctly) - see "Code organization"/"Best coding practices" below. |
 | CI/CD | ✅ `.github/workflows/tests.yml` - full 94-test suite against a real `pgvector/pgvector` Postgres service, on every push/PR; verified locally against a disposable Postgres container before committing |
 | Guardrails | ✅ `guardrails.py` - direct + indirect prompt-injection guards, code-level write verification, field validation, network-level access control (`api.py` middleware) - see "Guardrails" above |

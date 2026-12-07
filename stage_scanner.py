@@ -34,11 +34,23 @@ def scan_stage_folder(folder) -> list[Path]:
     .DS_Store, ...) doesn't count as a file to process - confirmed live
     that watch_ingestion.py's poll loop otherwise picks up .DS_Store and
     fails trying to parse it as a bank statement CSV.
+
+    Sorted smallest-first (by byte size), not directory order -
+    `Path.iterdir()` returns files in arbitrary OS/filesystem order, not
+    sorted. `ingest.py`'s run_ingestion() processes one file fully,
+    start to finish, before moving to the next, so if a large file (many
+    transactions, each needing its own LLM call) happened to come first
+    in that arbitrary order, every smaller file waiting behind it would
+    be invisible - no staged_files row at all - until the large one
+    finally finished, possibly many minutes later. Confirmed live: a
+    ~2KB and a ~25KB file sat completely unprocessed behind a ~106KB file
+    that landed first in iterdir() order.
     """
     files = [
         f for f in Path(folder).iterdir()
         if f.is_file() and not f.name.startswith(".")
     ]
+    files.sort(key=lambda f: f.stat().st_size)
     if not files:
         logger.info("No files to process in %s", folder)
     return files

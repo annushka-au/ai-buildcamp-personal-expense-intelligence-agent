@@ -45,6 +45,23 @@ def test_ds_store_does_not_count_as_a_file(tmp_path):
     assert [f.name for f in result] == ["real.csv"]
 
 
+def test_files_are_returned_smallest_first_not_directory_order(tmp_path):
+    """Confirmed live: a large file (many transactions, each needing its
+    own LLM call) can take minutes to process - if it happened to land
+    first in iterdir()'s arbitrary order, every smaller file waiting
+    behind it got no staged_files row at all, invisible, until the large
+    one finally finished. Writing them in deliberately-wrong order below
+    (large, small, medium) so passing only by accident (e.g. alphabetical
+    luck) is ruled out."""
+    (tmp_path / "large.csv").write_bytes(b"x" * 1000)
+    (tmp_path / "small.csv").write_bytes(b"x" * 10)
+    (tmp_path / "medium.csv").write_bytes(b"x" * 100)
+
+    result = scan_stage_folder(tmp_path)
+
+    assert [f.name for f in result] == ["small.csv", "medium.csv", "large.csv"]
+
+
 def test_scan_all_stage_folders_groups_by_source_type(tmp_path, monkeypatch):
     bank_real_dir = tmp_path / "bank_statements" / "real"
     bank_synthetic_dir = tmp_path / "bank_statements" / "synthetic"
