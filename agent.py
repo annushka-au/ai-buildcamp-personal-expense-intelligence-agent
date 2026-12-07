@@ -116,6 +116,15 @@ def list_households():
         return cur.fetchall()
 
 
+def list_categories():
+    """All known categories (see category_dictionary - discovered, not
+    enumerated), for the Dashboard's manual-entry form to offer as a
+    picker instead of a free-text field. Not an LLM tool."""
+    with db_connection.cursor(row_factory=dict_row) as cur:
+        cur.execute("SELECT code, label FROM category_dictionary ORDER BY sort_order")
+        return cur.fetchall()
+
+
 def get_budget_comparison(household_id, month=None, is_real_data=False):
     """Actual vs. budget per category for one month - a dashboard helper
     (pages/Dashboard.py, GET /dashboard), not an LLM tool.
@@ -335,16 +344,26 @@ def query_expenses(household_id, filters=None, group_by=None, aggregate=None, is
             rows = cur.fetchall()
         return [_row_to_record(r) for r in rows]
 
-    group_expr = {
-        "category": "category",
-        "merchant": "merchant",
-        "month": "to_char(date, 'YYYY-MM')",
-    }.get(group_by, "'all'")
-
     agg_expr = {
         "count": "COUNT(*)",
         "avg": "ROUND(AVG(total), 2)",
     }.get(aggregate, "ROUND(SUM(total), 2)")  # default/"sum"
+
+    if not group_by:
+        with db_connection.cursor() as cur:
+            cur.execute(
+                f"SELECT {agg_expr} FROM {table} {where_sql} AND NOT is_transfer",
+                params,
+            )
+            value = cur.fetchone()[0]
+        value = value or 0
+        return [{"group": "all", "value": int(value) if aggregate == "count" else float(value)}]
+
+    group_expr = {
+        "category": "category",
+        "merchant": "merchant",
+        "month": "to_char(date, 'YYYY-MM')",
+    }[group_by]
 
     with db_connection.cursor() as cur:
         cur.execute(

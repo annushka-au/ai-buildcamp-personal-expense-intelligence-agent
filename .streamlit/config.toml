@@ -1,0 +1,10 @@
+[theme]
+# Matches the token values from ~/Code/cats-neo4j-demo2/frontend/src/index.css
+# (--color-primary / --color-bg / --color-surface / --color-text / radius) -
+# same indigo-on-light look, ported to Streamlit's theme keys.
+primaryColor = "#4338ca"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f4f5f7"
+textColor = "#111827"
+font = "sans serif"
+base = "light"

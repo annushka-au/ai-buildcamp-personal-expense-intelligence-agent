@@ -10,12 +10,41 @@ Streamlit, and React can never disagree about what the data says.
 """
 
 import calendar
+import uuid
+from datetime import date
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from agent import find_anomalies, find_recurring_charges, get_budget_comparison, list_households, query_expenses
+from agent import (
+    check_duplicate_expense,
+    find_anomalies,
+    find_recurring_charges,
+    get_budget_comparison,
+    list_categories,
+    list_households,
+    query_expenses,
+    write_expense_record,
+)
+
+# A fixed 8-hue order (never cycled/regenerated per render) so the same
+# category is always the same color everywhere on this page. Matches the
+# indigo/soft-badge palette from ~/Code/cats-neo4j-demo2's index.css
+# (--color-primary/--color-parent/--color-sister/--color-play/--color-food)
+# rather than a generic chart palette. A 9th+ distinct category folds into
+# "Other" for the pie specifically, rather than reusing/generating a hue.
+CATEGORY_HUES = [
+    "#4338ca", "#2563eb", "#16a34a", "#d97706",
+    "#db2777", "#0d9488", "#7c3aed", "#dc2626",
+]
+STATUS_CRITICAL = "#b91c1c"
+
+
+def category_color_map(categories):
+    ordered = sorted(categories)[:len(CATEGORY_HUES)]
+    return dict(zip(ordered, CATEGORY_HUES))
+
 
 st.set_page_config(page_title="Expense Dashboard", page_icon="📊")
 st.title("📊 Spending Dashboard")
@@ -40,6 +69,57 @@ if is_real_data:
 else:
     st.info("🟢 **DEMO DATA** - the seeded synthetic dataset, for testing/presentation.")
 
+with st.expander("➕ Add transaction manually", expanded=False):
+    st.caption("For a transaction with no bank line or receipt to ingest - e.g. cash.")
+    known_categories = list_categories()
+    category_options = [c["code"] for c in known_categories] + ["Other (new category)"]
+
+    manual_date = st.date_input("Date", value=date.today(), key="manual_date")
+    manual_merchant = st.text_input("Merchant", key="manual_merchant")
+    manual_category_choice = st.selectbox("Category", category_options, key="manual_category_choice")
+    manual_category = (
+        st.text_input("New category name", key="manual_category_new")
+        if manual_category_choice == "Other (new category)"
+        else manual_category_choice
+    )
+    manual_description = st.text_input("Description", key="manual_description")
+    manual_total = st.number_input("Amount", min_value=0.0, step=0.01, format="%.2f", key="manual_total")
+    manual_account = st.text_input("Account/card (optional)", key="manual_account")
+    manual_is_transfer = st.checkbox("This is an internal transfer, not real spending", key="manual_is_transfer")
+
+    force_insert = st.session_state.get("manual_force_insert", False)
+    if st.button("Add transaction", key="manual_submit"):
+        if not manual_merchant.strip() or not manual_category.strip() or manual_total <= 0:
+            st.error("Merchant, category, and a positive amount are all required.")
+        else:
+            duplicate = None
+            if not force_insert:
+                dup_check = check_duplicate_expense(
+                    household_id, manual_merchant, manual_date.isoformat(), manual_total, is_real_data=is_real_data,
+                )
+                if dup_check["is_duplicate"]:
+                    duplicate = dup_check["existing_record"]
+            if duplicate:
+                st.session_state["manual_force_insert"] = True
+                st.warning(
+                    f"A near-identical transaction already exists: {duplicate['date']} - "
+                    f"{duplicate['merchant']} - ${duplicate['total']:.2f}. "
+                    "Click 'Add transaction' again to insert anyway."
+                )
+            else:
+                st.session_state["manual_force_insert"] = False
+                result = write_expense_record(
+                    household_id, str(uuid.uuid4()), manual_date.isoformat(), manual_merchant,
+                    manual_category, manual_description, manual_total,
+                    source_type="manual", is_real_data=is_real_data,
+                    account=manual_account or None, is_transfer=manual_is_transfer,
+                )
+                if result.get("status") == "stored":
+                    st.success(f"Added: {manual_date} - {manual_merchant} - ${manual_total:.2f}")
+                    st.rerun()
+                else:
+                    st.error(result.get("reason", "Could not add this transaction."))
+
 # Computed once, up front, so every section below that aggregates across
 # this household's whole history (not just one selected month) can say
 # exactly what period that covers - every chart/table needs this, not
@@ -47,10 +127,26 @@ else:
 by_month = query_expenses(household_id, group_by="month", aggregate="sum", is_real_data=is_real_data)
 all_months = sorted(m["group"] for m in by_month)
 period_label = f"Period: {all_months[0]} to {all_months[-1]}" if all_months else "No data yet"
+by_category = query_expenses(household_id, group_by="category", aggregate="sum", is_real_data=is_real_data)
+
+# KPI row - the handful of headline numbers a reader wants before
+# drilling into any one chart (dataviz skill: "a handful of headline
+# numbers -> a KPI row of stat tiles", not buried in a table).
+if by_month:
+    total_count = query_expenses(household_id, aggregate="count", is_real_data=is_real_data)[0]["value"]
+    total_spend = sum(m["value"] for m in by_month)
+    this_month = max(all_months)
+    this_month_spend = next((m["value"] for m in by_month if m["group"] == this_month), 0)
+    top_category = max(by_category, key=lambda c: c["value"])["group"] if by_category else "-"
+
+    kpi1, kpi2, kpi3, kpi4 = st.columns(4)
+    kpi1.metric("Total spend", f"${total_spend:,.2f}")
+    kpi2.metric(f"This month ({this_month})", f"${this_month_spend:,.2f}")
+    kpi3.metric("Transactions", f"{total_count:,}")
+    kpi4.metric("Top category", top_category.capitalize())
 
 with st.expander("Spend by category", expanded=True):
     st.caption(period_label)
-    by_category = query_expenses(household_id, group_by="category", aggregate="sum", is_real_data=is_real_data)
     if by_category:
         cat_df = pd.DataFrame(by_category).rename(columns={"group": "Category", "value": "Total"})
         cat_df = cat_df.sort_values("Total", ascending=False)
@@ -58,7 +154,13 @@ with st.expander("Spend by category", expanded=True):
 
         col_chart, col_table = st.columns([1, 1])
         with col_chart:
-            fig = px.pie(cat_df, names="Category", values="Total")
+            # Fixed per-category colors (not Plotly's auto-generated,
+            # re-shuffled-per-render default) - a category keeps the same
+            # color everywhere on this page, every time.
+            fig = px.pie(
+                cat_df, names="Category", values="Total",
+                color="Category", color_discrete_map=category_color_map(cat_df["Category"]),
+            )
             # A legend must always be visible next to the pie, not just
             # implied by slice color - placed below the pie (horizontal)
             # so it doesn't get clipped in this half-width column the way
@@ -164,6 +266,11 @@ with st.expander("All transactions for a month", expanded=True):
             caption += f" (+ ${transfer_total:,.2f} in internal transfers, excluded)"
         st.caption(caption)
         if month_transactions:
+            merchant_options = ["All merchants"] + sorted({t["merchant"] for t in month_transactions})
+            selected_merchant = st.selectbox("Filter by merchant", merchant_options, key="transactions_merchant_filter")
+            if selected_merchant != "All merchants":
+                month_transactions = [t for t in month_transactions if t["merchant"] == selected_merchant]
+
             transactions_df = pd.DataFrame(month_transactions)[
                 ["date", "merchant", "category", "description", "total", "account", "is_transfer"]
             ].rename(columns=lambda c: c.capitalize())
@@ -194,8 +301,8 @@ with st.expander(
         ])
 
         def _highlight_over_budget(row):
-            color = "background-color: #fde2e2" if row["Over budget"] == "⚠️ Yes" else ""
-            return [color] * len(row)
+            style = f"background-color: #fef2f2; color: {STATUS_CRITICAL}" if row["Over budget"] == "⚠️ Yes" else ""
+            return [style] * len(row)
 
         styled = table.style.apply(_highlight_over_budget, axis=1).format(
             {"Budget": "${:.2f}", "Actual": "${:.2f}", "% used": "{:.1f}%"}

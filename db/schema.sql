@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS source_type_dictionary (
 
 INSERT INTO source_type_dictionary (code, label, description, sort_order) VALUES
     ('receipt',        'Receipt',        'Backed by an itemized receipt/bill/invoice document.', 1),
-    ('bank_statement', 'Bank Statement', 'No receipt available - derived only from a bank/card statement line (merchant, amount, date); category inferred from merchant name alone, lower confidence.', 2)
+    ('bank_statement', 'Bank Statement', 'No receipt available - derived only from a bank/card statement line (merchant, amount, date); category inferred from merchant name alone, lower confidence.', 2),
+    ('manual',          'Manual Entry',   'Entered by hand directly on the Dashboard, not derived from a document or bank line.', 3)
 ON CONFLICT (code) DO NOTHING;
 
 ALTER TABLE expenses
