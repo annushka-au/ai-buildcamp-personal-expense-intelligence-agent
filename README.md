@@ -17,6 +17,60 @@ This project turns a raw bank-statement CSV (real or demo) into structured, cate
 
 The core design decision: for a household's **real** data, every step — merchant/category inference during ingestion, embeddings, and the chat agent's own reasoning — runs entirely on a local LLM (Ollama/Qwen), so real financial data is never sent to a paid third-party API. Only clearly-labelled **synthetic demo data** (toggle in the sidebar) uses a cloud LLM, kept in a physically separate database table so the two can never mix or leak into each other.
 
+## Agents and LLM
+
+"Ask AI" is a real agent, not one prompt-and-answer call: `run_agent_traced`
+(`agent.py`) runs a tool-calling loop - the LLM gets the question plus every
+tool's schema, decides which tool(s) to call and with what arguments, reads
+the actual result back, and either calls another tool or answers - up to 8
+iterations per question, so a question that needs two lookups (e.g. summing
+two categories for a subscriptions total) gets both, not a half-answer.
+Every tool call and its result is traced (Logfire) and shown in the UI's
+expandable "Tools called" panel, so an answer is never a black box.
+
+Four tools, each with a narrow, specific job - the model is instructed
+when to use which, and never allowed to guess a number itself:
+
+| Tool | Job |
+|---|---|
+| `search_expenses` | Hybrid full-text + pgvector semantic search, for open-ended/explanatory questions ("why was spending high in September?") - see "Retrieval evaluation" below for how this was chosen over pure full-text or pure vector. |
+| `query_expenses` | Exact filtering/aggregation (sum, count, avg; grouped by category/month/merchant) - for anything needing a real, deterministic number. |
+| `get_top_expenses` | The N single largest individual transactions, sorted by amount - added after a live run showed the model guessing wrong ("biggest expense") by summing per merchant instead of sorting individual transactions; now a dedicated, deterministic tool instead. |
+| `find_recurring_charges` | Groups transactions by merchant across months, flags ones repeating at a similar amount - for subscriptions/recurring-bill questions. |
+
+The full tool-selection rules live in `AGENT_INSTRUCTIONS` in `agent.py` -
+e.g. "`get_top_expenses` for biggest/largest single expense, never
+`query_expenses`'s grouped sum for this (that answers a different
+question)", or the explicit two-call rule for a subscriptions total
+(`query_expenses` summed separately over `subscriptions` *and*
+`digital_services`, added after confirming live that a household's real
+subscription spend was entirely under `digital_services`, not
+`subscriptions`, and summing only one category silently undercounted it to
+$0). A malformed tool call (the local model occasionally flattens a nested
+argument) is caught and returned to the model as a structured error instead
+of crashing the session - confirmed live, the model reads the error and
+retries with the corrected shape.
+
+**Which LLM, decided in code, not by the model:** for a household's real
+data, both the agent's reasoning *and* every tool's embeddings run on a
+local model (Ollama/Qwen3, `nomic-embed-text`) - real financial data never
+reaches a cloud API, at any step. Demo data uses a configurable cloud LLM
+(OpenAI by default; any OpenAI-chat-completions-compatible endpoint works -
+see `.env.example`). `is_real_data` is a required, code-bound parameter on
+every tool, never something exposed to the model via its schema - no
+phrasing of a question can make the agent read, search, or reason over the
+wrong household's or wrong branch's data.
+
+A second, separate LLM usage - outside the chat agent, during CSV
+ingestion - turns a raw bank-statement line (e.g.
+`EFTPOS WOOLWORTHS 2103 SYDNEY AU`) into a clean merchant name and
+category, grounded by RAG (see "Retrieval evaluation" below): the model is
+shown `category_dictionary`'s actual descriptions (not bare codes) and up
+to 3 of this household's own already-categorized similar transactions,
+retrieved by pgvector similarity, so it has concrete local precedent
+instead of guessing cold. Same local-vs-cloud split as the chat agent,
+decided by which stage-folder (`real/` vs `synthetic/`) a file arrived in.
+
 ## Setup
 
 1. Install uv if you don't have it yet: https://docs.astral.sh/uv/getting-started/installation/
@@ -882,13 +936,14 @@ the same pattern `evals/judge.py` and `tests/judge.py` use internally.
 |---|---|---|
 | Problem description | 2/2 | "The Problem" and "What It Does" above; `PROJECT_OVERVIEW.md` §2 goes deeper (aim, objectives). |
 | Knowledge base and retrieval | 2/2 | pgvector-backed retrieval, used two ways: `search_expenses` (hybrid full-text + vector) and RAG-grounded merchant/category inference (`_find_similar_examples`). Retrieval itself is evaluated, not just used - see "Retrieval evaluation" above: `evals/retrieval_eval.py` compares `vector_only`/`fulltext_only`/`hybrid` on Hit Rate@13 and MRR@13 against 13 hand-labeled queries, hybrid wins outright (1.000/0.869 vs. 0.923/≤0.862), and a deliberately zero-lexical-overlap query shows *why*: `fulltext_only` returns nothing for it, a structural failure hybrid is immune to. |
+| Agents and LLM | 3/3 | A real tool-calling loop (`run_agent_traced`, up to 8 iterations), not one prompt-and-answer call - see "Agents and LLM" above. Four documented tools, each with a narrow job (`search_expenses`, `query_expenses`, `get_top_expenses`, `find_recurring_charges`), explicit tool-selection rules in `AGENT_INSTRUCTIONS`, and every call/result traced in Logfire and shown in the UI. Which LLM runs is decided in code (`is_real_data`), never exposed to the model - real data's reasoning and every tool's embeddings stay local (Ollama/Qwen3); demo data uses a configurable cloud LLM. |
 | Agent, multiple tools | 3/3 | Six tools in `agent.py`, spanning all three categories: **search** (`search_expenses`), **fetch/read** (`query_expenses`, `find_recurring_charges`, `read_uploaded_document`, `check_duplicate_expense`), **write** (`write_expense_record`). A tool-calling loop (`run_agent_traced`) picks between them per question - see `ARCHITECTURE.md`. |
 | Testing | 4/4 | 89 tests across `tests/` (agent behavior, LLM-judge, bank-statement parsing, stage scanning, ingestion orchestration, guardrails, email notifications, dashboard color helpers, demo-data reset, retrieval metrics) - `uv run python -m pytest -q`, and on every push/PR via GitHub Actions (see "CI/CD"). A session-scoped `conftest.py` fixture self-seeds the demo dataset if the table is empty, so the suite is never dependent on ambient DB state. Code is organized by responsibility, not one script: `agent.py` (tools + loop), `bank_statement.py`, `stage_scanner.py`, `ingest.py` (wires them together), `embeddings.py` (shared), `guardrails.py`, `notifications.py`, `dashboard_style.py`, `api.py` (HTTP layer) - each independently importable and independently tested. |
 | Evaluation | 3/3 | `evals/` (Week 6 homework): 52 hand-designed scenarios, an LLM judge in `evals/judge.py`, and a second, real found→fixed→reverified iteration done for this submission (not just the original one): re-running the suite against the current Postgres-backed agent caught the judge flagging an unverified-write bug (scenario 49), `AGENT_INSTRUCTIONS` was tightened with an explicit "no write without a prior `read_uploaded_document` call" rule, and 3 manual re-runs plus a full suite re-run confirmed the fix (scenarios 49/50/51 all now judge good; see "Evaluation (Week 6)" above). `evals/label_review.csv`'s original manual labels are pinned to pre-migration answers, so `measure_alignment.py`'s 0.712 accuracy against them is noted honestly as not a clean reading, not hidden. |
 | Monitoring | 2/2 | Logfire: `logfire.instrument_openai()` plus a `logfire.span("agent_session")` per interaction and a nested `tool_call` span per tool dispatch, with a `session_cost` event (tokens + USD) per session - see "Try the Agent" above. |
 | Reproducibility | 2/2 | Two paths, both documented: a local one ("Setup", "Database (PostgreSQL + pgvector)", "API + React frontend" - including the one non-obvious manual step, building `pgvector` from source against this PostgreSQL version since the Homebrew bottle targets newer majors), and a one-command one ("Docker" - `docker compose up -d db api`, pgvector preinstalled in the Postgres image, no manual build at all). `.env.example` lists every required variable. |
 
-**Self-assessed so far: 4/4** on the criteria scored against above (this
+**Self-assessed so far: 7/7** on the criteria scored against above (this
 table is being reconciled against a newer, more granular rubric - up to
 18 core points across more, smaller criteria - a row at a time; the
 total below will be corrected once every criterion has been re-scored
