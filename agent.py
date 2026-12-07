@@ -379,7 +379,7 @@ def query_expenses(household_id, filters=None, group_by=None, aggregate=None, is
     ]
 
 
-def get_top_expenses(household_id, n=5, filters=None, is_real_data=False):
+def get_top_expenses(household_id, n=5, category=None, date_from=None, date_to=None, is_real_data=False):
     """The N single largest individual transactions, sorted by amount -
     for "biggest/largest/highest single expense" questions, where
     query_expenses's grouped SUM (highest-spending *merchant*, not
@@ -387,12 +387,13 @@ def get_top_expenses(household_id, n=5, filters=None, is_real_data=False):
     silently answer a different question. is_transfer rows are excluded,
     same reasoning as query_expenses's aggregate branch - an internal
     transfer between this household's own accounts isn't a real expense,
-    however large."""
+    however large.
+
+    Flat kwargs (not a nested `filters` object like query_expenses) - a
+    live run with the local model (qwen3:4b) flattened a nested filters
+    object into top-level kwargs and crashed with a TypeError, so this
+    tool's shape matches what it actually produces."""
     table = EXPENSE_TABLES[is_real_data]
-    filters = filters or {}
-    category = filters.get("category")
-    date_from = filters.get("date_from")
-    date_to = filters.get("date_to")
 
     clauses = ["household_id = %s", "NOT is_transfer"]
     params = [household_id]
@@ -656,14 +657,9 @@ TOOL_SCHEMAS = [
             "type": "object",
             "properties": {
                 "n": {"type": "integer", "default": 5},
-                "filters": {
-                    "type": "object",
-                    "properties": {
-                        "category": {"type": "string"},
-                        "date_from": {"type": "string", "description": "YYYY-MM-DD"},
-                        "date_to": {"type": "string", "description": "YYYY-MM-DD"},
-                    },
-                },
+                "category": {"type": "string"},
+                "date_from": {"type": "string", "description": "YYYY-MM-DD"},
+                "date_to": {"type": "string", "description": "YYYY-MM-DD"},
             },
         },
     },
@@ -931,7 +927,20 @@ def run_agent_traced(question, household_id, is_real_data=False, max_iterations=
                 if call.name in EXPENSE_TABLE_TOOLS:
                     kwargs["is_real_data"] = is_real_data
                 with logfire.span("tool_call", name=call.name, args=args, blocked=bool(blocked)):
-                    result = blocked or TOOL_FUNCTIONS[call.name](household_id, **kwargs)
+                    if blocked:
+                        result = blocked
+                    else:
+                        try:
+                            result = TOOL_FUNCTIONS[call.name](household_id, **kwargs)
+                        except TypeError as e:
+                            # A small local model occasionally emits a
+                            # malformed call shape (e.g. flattening a
+                            # nested parameter) that doesn't match the
+                            # function signature - surface it as a tool
+                            # result the model can read and retry
+                            # correctly, instead of crashing the whole
+                            # agent run on one bad call.
+                            result = {"error": "invalid_tool_call", "reason": str(e)}
                 tool_calls_trace.append({"name": call.name, "args": args, "result": result})
 
                 messages.append({
